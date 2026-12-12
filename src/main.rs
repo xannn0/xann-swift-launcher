@@ -701,10 +701,53 @@ impl App {
         }
         mesh.indices.extend([i, i + 1, i + 2, i, i + 2, i + 3]);
         ui.painter().add(mesh);
-        // soft blocks for a little depth
-        for (fx, fy, sz, a) in [(0.72, 0.18, 120.0, 0.07), (0.84, 0.34, 70.0, 0.05), (0.58, 0.30, 46.0, 0.05)] {
-            let r = egui::Rect::from_center_size(egui::pos2(rect.left() + rect.width() * fx, rect.top() + rect.height() * fy), egui::vec2(sz, sz));
-            ui.painter().rect_filled(r, 6, ACCENT.linear_multiply(a));
+        // Layered pixel terrain and a softly animated emerald atmosphere.
+        let time = ui.input(|i| i.time) as f32;
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(40));
+        let painter = ui.painter();
+        let block = (rect.width() / 30.0).clamp(16.0, 34.0);
+        for layer in 0..3 {
+            let base_y = rect.top() + rect.height() * (0.72 + layer as f32 * 0.075);
+            for n in 0..32 {
+                let x = rect.left() + n as f32 * (rect.width() / 31.0);
+                let wave = ((n as f32 * 1.45 + layer as f32 * 2.0).sin() * 0.5 + 0.5) * rect.height() * 0.09;
+                let height = block * (1.0 + ((n * 7 + layer * 3) % 5) as f32 * 0.65) + wave;
+                let shade = layer as u8 * 5;
+                let color = Color32::from_rgb(8 + shade, 22 + shade * 2, 25 + shade);
+                let terrain = egui::Rect::from_min_size(
+                    egui::pos2(x, base_y - height),
+                    egui::vec2(block + 2.0, height + rect.height() * 0.4),
+                );
+                painter.rect_filled(terrain, 1, color);
+                if layer == 0 && n % 3 == 0 {
+                    let crown = egui::Rect::from_min_size(
+                        egui::pos2(x - block * 0.2, base_y - height - block * 0.55),
+                        egui::vec2(block * 1.4, block * 0.72),
+                    );
+                    painter.rect_filled(crown, 2, Color32::from_rgb(15, 48, 39));
+                }
+            }
+        }
+        for n in 0..28 {
+            let seed = n as f32;
+            let x = rect.left() + ((seed * 0.618).fract()) * rect.width();
+            let y = rect.top() + ((seed * 0.371 + time * 0.012).fract()) * rect.height() * 0.62;
+            let pulse = 0.18 + ((time * 0.8 + seed).sin() * 0.5 + 0.5) * 0.42;
+            let size = 1.5 + (seed % 3.0);
+            painter.circle_filled(egui::pos2(x, y), size, ACCENT.linear_multiply(pulse));
+        }
+        for (fx, fy, sz, alpha) in [
+            (0.76, 0.20, 150.0, 0.08),
+            (0.88, 0.38, 86.0, 0.06),
+            (0.56, 0.29, 58.0, 0.05),
+        ] {
+            let drift = (time * 0.35 + fx * 8.0).sin() * 5.0;
+            let center = egui::pos2(
+                rect.left() + rect.width() * fx + drift,
+                rect.top() + rect.height() * fy,
+            );
+            let r = egui::Rect::from_center_size(center, egui::vec2(sz, sz));
+            painter.rect_filled(r, 8, ACCENT.linear_multiply(alpha));
         }
 
         egui::Frame::new().inner_margin(egui::Margin::same(22)).show(ui, |ui| {
