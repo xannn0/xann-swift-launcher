@@ -136,6 +136,8 @@ pub struct Source {
     pub asset_name: Option<String>,
     /// Production: https only, and every redirect must stay on GitHub hosts.
     pub strict: bool,
+    /// Production Windows builds only accept downloads that start with the "MZ" program header.
+    pub require_pe: bool,
 }
 
 /// The asset this build can install. Only Windows x64 builds are published today.
@@ -159,16 +161,19 @@ impl Source {
             repo: UPDATE_REPO.into(),
             asset_name: platform_asset().map(String::from),
             strict: true,
+            require_pe: cfg!(windows),
         };
         // Test hook, compiled out of release builds so a shipped launcher can only ever talk to GitHub.
         if cfg!(debug_assertions) {
             if let Ok(v) = env::var("SWIFT_UPDATE_API") {
                 s.api_base = v.trim_end_matches('/').to_string();
                 s.strict = false;
+                s.require_pe = false;
             }
             if let Ok(v) = env::var("SWIFT_UPDATE_DOWNLOAD") {
                 s.download_base = v.trim_end_matches('/').to_string();
                 s.strict = false;
+                s.require_pe = false;
             }
         }
         s
@@ -423,9 +428,6 @@ fn with_suffix(p: &Path, suffix: &str) -> PathBuf {
 
 /// Windows executables start with "MZ"; anything else is certainly not an update for us.
 fn looks_like_executable(path: &Path) -> bool {
-    if !cfg!(windows) {
-        return true;
-    }
     let mut b = [0u8; 2];
     File::open(path).and_then(|mut f| f.read_exact(&mut b)).is_ok() && &b == b"MZ"
 }
@@ -488,7 +490,7 @@ pub fn download_verified(
         if hex(&hasher.finalize()) != expected_sha256.to_ascii_lowercase() {
             return Err("The downloaded update failed its SHA-256 check and was discarded.".into());
         }
-        if !looks_like_executable(&part) {
+        if src.require_pe && !looks_like_executable(&part) {
             return Err("The downloaded file is not a Windows program; it was discarded.".into());
         }
         Ok(())
@@ -955,6 +957,7 @@ mod tests {
             repo: "o/r".into(),
             asset_name: Some("app.bin".into()),
             strict: false,
+            require_pe: false,
         }
     }
 
@@ -1061,6 +1064,26 @@ mod tests {
         ] {
             assert!(!host_allowed(bad), "{:?} must be refused", bad);
         }
+    }
+
+    #[test]
+    fn program_header_check() {
+        let d = temp("pe");
+        let (good, bad) = (d.join("good.exe"), d.join("bad.exe"));
+        fs::write(&good, b"MZ\x90\x00rest").unwrap();
+        fs::write(&bad, b"#!/bin/sh\n").unwrap();
+        assert!(looks_like_executable(&good));
+        assert!(!looks_like_executable(&bad));
+        assert!(!looks_like_executable(&d.join("missing")));
+        // when required, a download that is not a program is discarded
+        let data = payload();
+        let base = serve(vec![route("/f", 200, &data)]);
+        let mut s = src(&base);
+        s.require_pe = true;
+        let dest = d.join("out.bin");
+        let e = download_verified(&agent(), &s, &format!("{}/f", base), &sha256_hex(&data), None, &dest, &|_, _| {}).unwrap_err();
+        assert!(e.contains("not a Windows program"), "{}", e);
+        assert!(!dest.exists() && !part_path(&dest).exists());
     }
 
     #[test]
