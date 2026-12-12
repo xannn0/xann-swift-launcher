@@ -1,59 +1,58 @@
 # Swift Launcher
 
-One-step FPS profile for the **official Minecraft Launcher**. Written in Rust, no background process.
+A standalone Windows launcher for installing and starting a Swift Minecraft profile. Written in Rust.
 
-Two programs, same engine:
+The window app installs the selected Minecraft version, Fabric, the required Java runtime, and compatible performance mods into a separate `swift` game folder. It can then start the installed game directly with an offline/local player profile; the official Minecraft Launcher is not required.
+
+## Programs
+
 - `swift-launcher` - the window app (double-click it)
 - `swift-launcher-cli` - text mode, for scripts (`--yes`, `--list`, `--uninstall`)
 
-It installs Fabric + Sodium, Lithium, FerriteCore, EntityCulling, ImmediatelyFast, ModernFix and Dynamic FPS
-(whichever have a build for your version) into a separate `swift` game folder, checks every download's SHA-512,
-writes FPS-friendly video settings, and adds a **Swift** profile with tuned Java arguments.
-Then you open the normal Minecraft Launcher, choose **Swift**, press Play. You sign in with your own account.
+## Install and play
 
-## Build (Windows / macOS / Linux)
+1. Open Swift Launcher.
+2. Select a Minecraft version from the supported-version list.
+3. Choose the RAM allocation and performance mods.
+4. Click **Install** and wait for Minecraft, Fabric, Java, and the mods to finish installing.
+5. Enter an offline player name and click **Launch Minecraft**.
+
+Swift stores the game instance, worlds, settings, and mods in the separate `.minecraft/swift` folder. Installing or updating the launcher does not remove that folder.
+
+### Offline account limitations
+
+The current Stage 1 account mode creates a local offline player identity. It is useful for local single-player testing, but it is not a Microsoft-authenticated Minecraft account. Online-mode servers and other services that require official account authentication will reject offline identities. Microsoft and Ely.by authentication are planned separately and are not included in this build.
+
+## Supported versions and mods
+
+Swift lists stable Minecraft versions that have a compatible Fabric Sodium build. It installs Fabric and the selected compatible performance mods from Modrinth. Required dependencies are resolved automatically where available. Downloads with missing or mismatched published checksums are refused.
+
+## Build from source
+
 1. Install Rust from https://rustup.rs
-2. `cargo build --release`
-3. Run `target/release/swift-launcher` (`.exe` on Windows).
+2. Run `cargo build --release`.
+3. Run `target/release/swift-launcher.exe` on Windows.
 
-Or push this folder to GitHub: the included workflow builds Windows, macOS and Linux files under Actions -> Artifacts.
-
-Open the official launcher once before the first run so it creates its profile file.
+The GitHub Actions workflow currently packages Windows x64 executables.
 
 ## Text-mode options
+
     swift-launcher-cli --list            show supported Minecraft versions
     swift-launcher-cli --yes             install newest supported version, defaults
     swift-launcher-cli -v 1.21.4 -r 4    pick version and RAM (GB)
 
-## Safety
-- Your other profiles, worlds and mods are untouched. A copy of the launcher's original profile file is saved as
-  `launcher_profiles.json.swift-backup`.
-- A mod with no published checksum, or a checksum mismatch, is refused and nothing is changed.
-- **Remove Swift** (button, or `--uninstall`) deletes the Swift profile and the mods Swift installed. Your worlds, settings and
-  your own mods stay in the `swift` folder inside `.minecraft`.
-- The window uses OpenGL. If it won't open on an old PC or VM, use `swift-launcher-cli` instead.
+## Safety and data
 
-## Updates
-
-Swift Launcher updates itself from this repository's GitHub Releases.
-
-- It checks when it starts (turn this off in **Settings**) and you can press **Check for Updates** any time.
-- **Update Now** downloads the Windows x64 build and `SHA256SUMS.txt`, verifies the SHA-256, and only then offers **Restart Now**.
-- A helper copy of the current program waits for the launcher to close, swaps in the new version, starts it, and watches it for
-  a few seconds. If the new version crashes, the previous version is restored automatically and you see a notice.
-- Only `github.com/xannn0/xann-swift-launcher` is trusted, over HTTPS. Your Minecraft profiles, worlds and mods are never touched.
+- Swift uses a separate `swift` game directory and keeps your existing worlds/settings outside it.
+- The current installer does not require an existing official-launcher profile.
+- The **Remove Swift** action removes Swift-managed mod files and its install manifest; it is intended to preserve your worlds and settings in the `swift` folder.
+- The updater downloads releases from this repository and verifies SHA-256 checksums before replacing the running executable.
 - Updates need the launcher to be in a folder you can write to (not `Program Files`).
-- Version 1.0.0 had no updater: download 1.1.0 once by hand, then it updates itself from then on.
 
 ## Publishing a new version (maintainers)
 
-1. Change `version` in `Cargo.toml` (for example `1.2.0`) and add a `## 1.2.0` section to `CHANGELOG.md`.
+1. Update `version` in `Cargo.toml` and add a matching section to `CHANGELOG.md`.
 2. Commit and push to `main`.
-3. Tag and push: `git tag v1.2.0 && git push origin v1.2.0`.
+3. In GitHub Actions, run **Build Swift Launcher** with `publish_release` enabled and `release_tag` matching the Cargo version (for example, `v1.2.0`).
 
-The workflow refuses to publish if the tag and `Cargo.toml` version differ. Otherwise it tests, builds Windows x64, and publishes
-`swift-launcher-windows-x64.exe`, `swift-launcher-cli-windows-x64.exe` and `SHA256SUMS.txt` with the changelog section as release notes.
-Installed launchers will then offer the update.
-
-If an update ever fails badly, a leftover `swift-launcher.exe.old` next to the program is the previous version: rename it back.
-The updater writes `update.log` to `%APPDATA%\SwiftLauncher\updates`.
+The workflow tests and builds Windows x64, then publishes both executables and `SHA256SUMS.txt` with the matching changelog section. Installed launchers can then check GitHub Releases for updates.
