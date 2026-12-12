@@ -111,3 +111,81 @@ jobs:
             dist/swift-launcher-cli-windows-x64.exe
             dist/SHA256SUMS.txt
           fail_on_unmatched_files: true
+
+  auto_release:
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check whether this version is already released
+        id: version
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const cargo = fs.readFileSync('Cargo.toml', 'utf8');
+            const match = cargo.match(/^version\\s*=\\s*"([^"]+)"/m);
+            if (!match) {
+              core.setFailed('Could not read package version from Cargo.toml.');
+              return;
+            }
+            const tag = 'v' + match[1];
+            core.setOutput('tag', tag);
+            try {
+              await github.rest.repos.getReleaseByTag({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                tag
+              });
+              core.setOutput('should_release', 'false');
+              core.info(`Release ${tag} already exists; skipping duplicate release.`);
+            } catch (error) {
+              if (error.status !== 404) throw error;
+              core.setOutput('should_release', 'true');
+              core.info(`Release ${tag} does not exist; publishing it.`);
+            }
+      - name: Extract release notes from CHANGELOG.md
+        if: steps.version.outputs.should_release == 'true'
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          version="${RELEASE_TAG#v}"
+          awk -v v="$version" '
+            $0 ~ "^## " v "([[:space:]]|$)" { found=1; next }
+            found && /^## / { exit }
+            found { print }
+          ' CHANGELOG.md | sed -e :a -e '/^\n*$/{$d;N;ba' -e '}' > release-notes.md
+          if [ ! -s release-notes.md ]; then
+            echo "::error::No matching '## $version' section in CHANGELOG.md."
+            exit 1
+          fi
+          cat release-notes.md
+      - name: Download built executables
+        if: steps.version.outputs.should_release == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: swift-launcher-windows-x64
+          path: dist
+      - name: Generate SHA-256 checksums
+        if: steps.version.outputs.should_release == 'true'
+        working-directory: dist
+        run: |
+          rm -f README.md
+          sha256sum swift-launcher-windows-x64.exe swift-launcher-cli-windows-x64.exe > SHA256SUMS.txt
+      - name: Publish automatic GitHub Release
+        if: steps.version.outputs.should_release == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: Swift Launcher ${{ steps.version.outputs.tag }}
+          body_path: release-notes.md
+          files: |
+            dist/swift-launcher-windows-x64.exe
+            dist/swift-launcher-cli-windows-x64.exe
+            dist/SHA256SUMS.txt
+          fail_on_unmatched_files: true
