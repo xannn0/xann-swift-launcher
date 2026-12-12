@@ -127,7 +127,7 @@ jobs:
           script: |
             const fs = require('fs');
             const cargo = fs.readFileSync('Cargo.toml', 'utf8');
-            const match = cargo.match(/^version\\s*=\\s*"([^"]+)"/m);
+            const match = cargo.match(/^version\s*=\s*"([^"]+)"/m);
             if (!match) {
               core.setFailed('Could not read package version from Cargo.toml.');
               return;
