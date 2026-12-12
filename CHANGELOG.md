@@ -3,6 +3,14 @@
 Release notes for each version. When you push a tag like `v1.2.0`, the section titled `## 1.2.0`
 becomes the release notes shown on GitHub and inside Swift Launcher's "What's new".
 
+## 1.2.0
+
+- Added a Mods browser powered by Modrinth, with Fabric and Minecraft-version compatibility filtering.
+- Automatically selects the newest compatible stable mod build, falling back to beta when no stable build exists.
+- Installs required dependencies and tracks browser-installed mods separately from Swift's built-in performance mods.
+- Re-syncs browser-installed mods when the Minecraft version changes and safely removes unused mod files.
+- Updated the Windows-only release build to match the platform Swift Launcher currently ships for.
+
 ## 1.1.0
 
 - Automatic updates: Swift Launcher checks GitHub for a newer version when it starts, and you can also press
