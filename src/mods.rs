@@ -11,6 +11,15 @@ pub struct ModHit {
     pub author: String,
     pub description: String,
     pub downloads: u64,
+    pub icon_url: String,
+}
+
+/// Fetches a Modrinth project icon for the UI. Missing icons are not errors.
+pub fn fetch_icon(net: &Net, url: &str) -> Res<Option<Vec<u8>>> {
+    if !url.starts_with("https://cdn.modrinth.com/") {
+        return Ok(None);
+    }
+    net.get(url)
 }
 
 /// A mod the user added from the browser, with every file it needed (dependencies included).
@@ -72,6 +81,7 @@ pub fn search(net: &Net, cfg: &Config, query: &str, game: &str, offset: u32) -> 
                 author: h["author"].as_str().unwrap_or("").to_string(),
                 description: h["description"].as_str().unwrap_or("").to_string(),
                 downloads: h["downloads"].as_u64().unwrap_or(0),
+                icon_url: h["icon_url"].as_str().unwrap_or("").to_string(),
             })
         })
         .collect();
@@ -140,8 +150,10 @@ pub fn install_extra(net: &Net, cfg: &Config, game_dir: &Path, game: &str, slug:
     let mods_dir = game_dir.join("mods");
     fs::create_dir_all(&mods_dir).map_err(|e| e.to_string())?;
     let mut files = Vec::new();
-    for v in &chosen {
-        let (name, fresh) = download_verified(net, primary_file(v)?, &mods_dir)?;
+    for (index, v) in chosen.iter().enumerate() {
+        let file = primary_file(v)?;
+        log(&format!("Downloading mod/dependency {} of {}: {}...", index + 1, chosen.len(), file.name));
+        let (name, fresh) = download_verified(net, file, &mods_dir)?;
         log(&format!("  {} {}", if fresh { "+ downloaded" } else { "= already there" }, name));
         files.push(name);
     }
