@@ -188,8 +188,8 @@ impl App {
     // ---------------------------------------------------------------- game setup
 
     fn launcher_found(&self) -> bool {
-        self.mc_dir.join("launcher_profiles.json").is_file()
-            || self.mc_dir.join("launcher_profiles_microsoft_store.json").is_file()
+        // Swift installs and launches Minecraft independently of the official launcher.
+        true
     }
 
     fn load_versions(&mut self) {
