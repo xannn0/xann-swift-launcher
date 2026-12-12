@@ -1,0 +1,21 @@
+[package]
+name = "swift-launcher"
+version = "1.0.0"
+edition = "2021"
+description = "Swift Launcher - one-step FPS profile installer for the official Minecraft Launcher"
+
+[[bin]]
+name = "swift-launcher"
+path = "src/main.rs"
+
+[dependencies]
+ureq = "2"
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.10"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
