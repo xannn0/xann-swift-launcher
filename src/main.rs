@@ -36,6 +36,7 @@ enum Msg {
 enum Task {
     Install,
     Remove,
+    Launch,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -86,6 +87,7 @@ struct App {
     mc_dir: PathBuf,
     versions: Versions,
     selected: String,
+    offline_username: String,
     ram: u32,
     recommended_ram: u32,
     mods: Vec<ModChoice>,
@@ -147,6 +149,7 @@ impl App {
             mc_dir,
             versions: Versions::Loading,
             selected: String::new(),
+            offline_username: "Player".to_string(),
             ram: recommended_ram,
             recommended_ram,
             mods: MODS.iter().map(|m| ModChoice { slug: m.0, label: m.1, about: m.2, on: true }).collect(),
@@ -284,6 +287,21 @@ impl App {
             };
             let result = install(&Net::new(), &Config::from_env(), &opt, &log, &progress);
             let _ = tx.send(Msg::Finished { what: Task::Install, result });
+            ctx.request_repaint();
+        });
+    }
+
+    fn start_launch(&mut self) {
+        if self.busy.is_some() || self.status.is_none() {
+            return;
+        }
+        let username = self.offline_username.clone();
+        let dir = self.mc_dir.clone();
+        self.begin(Task::Launch);
+        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+        thread::spawn(move || {
+            let result = launch_offline(&dir, &username);
+            let _ = tx.send(Msg::Finished { what: Task::Launch, result });
             ctx.request_repaint();
         });
     }
@@ -762,6 +780,11 @@ impl App {
                     }
                 });
                 ui.horizontal_wrapped(|ui| {
+                    ui.label("Offline player");
+                    ui.add(egui::TextEdit::singleline(&mut self.offline_username).desired_width(150.0).hint_text("3-16 characters"));
+                });
+                ui.label(RichText::new("Offline mode is for local play. Online servers may require a Microsoft account.").color(MUTED).small());
+                ui.horizontal_wrapped(|ui| {
                     ui.label("Memory");
                     ui.spacing_mut().slider_width = (ui.available_width() - 130.0).clamp(70.0, 220.0);
                     ui.add(egui::Slider::new(&mut self.ram, 2..=8).suffix(" GB"));
@@ -837,12 +860,23 @@ impl App {
         }
         let ready = matches!(self.versions, Versions::Ready(_)) && !self.selected.is_empty();
         let label = if self.status.is_some() { "Update Swift" } else { "Install Swift" };
-        let button = primary_button(label).min_size(egui::vec2(ui.available_width(), 38.0));
-        if ui.add_enabled(ready && !busy, button).clicked() {
-            self.start_install();
-        }
+        ui.horizontal(|ui| {
+            let install = primary_button(label).min_size(egui::vec2((ui.available_width() - 10.0).max(120.0), 38.0));
+            if ui.add_enabled(ready && !busy, install).clicked() {
+                self.start_install();
+            }
+            if self.status.is_some() {
+                let launch = egui::Button::new(RichText::new("Launch Minecraft").size(14.0).color(INK))
+                    .fill(ACCENT)
+                    .corner_radius(8)
+                    .min_size(egui::vec2((ui.available_width()).max(120.0), 38.0));
+                if ui.add_enabled(!busy, launch).clicked() {
+                    self.start_launch();
+                }
+            }
+        });
         if self.busy.is_none() && self.last_error.is_none() && self.progress >= 1.0 {
-            ui.label(RichText::new("Done. Open the Minecraft Launcher, pick \"Swift\" next to Play, and press Play.").color(ACCENT));
+            ui.label(RichText::new("Minecraft is installed. Choose an offline player name and launch directly here.").color(ACCENT));
         }
         if let Some(e) = &self.last_error {
             ui.label(RichText::new(e).color(BAD).small());
