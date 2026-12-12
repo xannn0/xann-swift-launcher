@@ -1,6 +1,6 @@
 [package]
 name = "swift-launcher"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2021"
 description = "Swift Launcher - one-step FPS profile installer for the official Minecraft Launcher"
 
@@ -20,7 +20,7 @@ path = "src/bin/swift-launcher-cli.rs"
 ureq = "2"
 serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.10"
-eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
+eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow", "x11", "wayland", "links"] }
 
 [profile.release]
 opt-level = "s"

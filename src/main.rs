@@ -5,18 +5,28 @@ use eframe::egui::{self, Color32, RichText};
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::thread;
+use swift_core::settings::{self, Settings};
+use swift_core::update::{self, Release, Source, Staged};
 use swift_core::*;
 
 const ACCENT: Color32 = Color32::from_rgb(72, 187, 120);
 const WARN: Color32 = Color32::from_rgb(237, 169, 61);
 const BAD: Color32 = Color32::from_rgb(235, 87, 87);
 const MUTED: Color32 = Color32::from_rgb(150, 156, 168);
+const TEXT: Color32 = Color32::from_rgb(226, 229, 236);
+const BG: Color32 = Color32::from_rgb(22, 24, 29);
+const SURFACE: Color32 = Color32::from_rgb(30, 33, 40);
+const BORDER: Color32 = Color32::from_rgb(46, 50, 60);
+const INK: Color32 = Color32::from_rgb(10, 20, 14);
 
 enum Msg {
     Versions(Res<Vec<String>>),
     Log(String),
     Progress(f32),
     Finished { what: Task, result: Res<()> },
+    Checked(Res<Option<Release>>),
+    DownloadProgress(u64, u64),
+    Staged(Res<Staged>),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -25,10 +35,39 @@ enum Task {
     Remove,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Page {
+    Home,
+    Settings,
+}
+
 enum Versions {
     Loading,
     Ready(Vec<String>),
     Failed(String),
+}
+
+/// Where the launcher itself is in the update process.
+enum Upd {
+    Idle,
+    Checking,
+    UpToDate,
+    Available,
+    Downloading { done: u64, total: u64 },
+    Ready(Staged),
+}
+
+struct Notice {
+    good: bool,
+    text: String,
+}
+
+#[derive(PartialEq)]
+enum UpdAction {
+    None,
+    Check,
+    Download,
+    Restart,
 }
 
 struct ModChoice {
@@ -39,6 +78,7 @@ struct ModChoice {
 }
 
 struct App {
+    page: Page,
     mc_dir: PathBuf,
     versions: Versions,
     selected: String,
@@ -51,6 +91,14 @@ struct App {
     last_error: Option<String>,
     status: Option<Status>,
     confirm_remove: bool,
+    // updates
+    settings: Settings,
+    upd: Upd,
+    latest: Option<Release>,
+    upd_error: Option<String>,
+    can_update: Result<(), String>,
+    notice: Option<Notice>,
+    sized: bool,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
     ctx: egui::Context,
@@ -59,10 +107,29 @@ struct App {
 impl App {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         setup_style(&cc.egui_ctx);
+        let settings = settings::load();
+        cc.egui_ctx.set_zoom_factor(settings.ui_scale);
         let (tx, rx) = channel();
         let mc_dir = minecraft_dir();
         let recommended_ram = recommended_ram_gb(total_ram_gb());
+
+        // What happened to the last update attempt?
+        let args: Vec<String> = std::env::args().collect();
+        let flags = update::startup_notice(&args);
+        let notice = if let Some(why) = update::take_last_error() {
+            Some(Notice { good: false, text: why })
+        } else if flags.rolled_back {
+            Some(Notice { good: false, text: "The update could not be installed, so your previous version was kept.".into() })
+        } else {
+            flags.updated_from.map(|from| Notice {
+                good: true,
+                text: format!("Updated to version {} (from {}). Your profiles and worlds were not touched.", APP_VERSION, from),
+            })
+        };
+        thread::spawn(update::cleanup_stale);
+
         let mut app = App {
+            page: Page::Home,
             status: installed_status(&mc_dir),
             mc_dir,
             versions: Versions::Loading,
@@ -75,13 +142,25 @@ impl App {
             log: Vec::new(),
             last_error: None,
             confirm_remove: false,
+            can_update: update::self_exe().and_then(|p| update::check_writable(&p)),
+            upd: Upd::Idle,
+            latest: None,
+            upd_error: None,
+            notice,
+            sized: false,
+            settings,
             tx,
             rx,
             ctx: cc.egui_ctx.clone(),
         };
         app.load_versions();
+        if app.settings.check_on_startup {
+            app.start_check();
+        }
         app
     }
+
+    // ---------------------------------------------------------------- game setup
 
     fn launcher_found(&self) -> bool {
         self.mc_dir.join("launcher_profiles.json").is_file()
@@ -153,6 +232,57 @@ impl App {
         self.confirm_remove = false;
     }
 
+    // ---------------------------------------------------------------- updates
+
+    fn start_check(&mut self) {
+        if matches!(self.upd, Upd::Checking | Upd::Downloading { .. }) {
+            return;
+        }
+        self.upd = Upd::Checking;
+        self.upd_error = None;
+        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+        thread::spawn(move || {
+            let r = update::fetch_latest(&update::http_agent(), &Source::official());
+            let _ = tx.send(Msg::Checked(r));
+            ctx.request_repaint();
+        });
+    }
+
+    fn start_download(&mut self) {
+        let Some(rel) = self.latest.clone() else { return };
+        if !matches!(self.upd, Upd::Available) || self.can_update.is_err() {
+            return;
+        }
+        self.upd = Upd::Downloading { done: 0, total: 0 };
+        self.upd_error = None;
+        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+        thread::spawn(move || {
+            let (t, c) = (tx.clone(), ctx.clone());
+            let r = update::stage_update(&update::http_agent(), &Source::official(), &rel, &update::updates_dir(), &move |d, total| {
+                let _ = t.send(Msg::DownloadProgress(d, total));
+                c.request_repaint();
+            });
+            let _ = tx.send(Msg::Staged(r));
+            ctx.request_repaint();
+        });
+    }
+
+    fn restart_to_update(&mut self) {
+        if self.busy.is_some() {
+            return;
+        }
+        if let Upd::Ready(staged) = &self.upd {
+            match update::launch_helper(staged) {
+                Ok(()) => self.ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                Err(e) => self.upd_error = Some(e),
+            }
+        }
+    }
+
+    fn update_available(&self) -> bool {
+        matches!(self.upd, Upd::Available | Upd::Downloading { .. } | Upd::Ready(_))
+    }
+
     fn drain(&mut self) {
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
@@ -176,13 +306,7 @@ impl App {
                     self.busy = None;
                     self.status = installed_status(&self.mc_dir);
                     match result {
-                        Ok(()) => {
-                            if what == Task::Install {
-                                self.progress = 1.0;
-                            } else {
-                                self.progress = 0.0;
-                            }
-                        }
+                        Ok(()) => self.progress = if what == Task::Install { 1.0 } else { 0.0 },
                         Err(e) => {
                             self.progress = 0.0;
                             self.log.push(format!("Error: {}", e));
@@ -190,36 +314,81 @@ impl App {
                         }
                     }
                 }
+                Msg::Checked(Ok(Some(rel))) => {
+                    let newer = rel.is_newer_than(&update::current_version());
+                    self.latest = Some(rel);
+                    self.upd = if newer { Upd::Available } else { Upd::UpToDate };
+                }
+                Msg::Checked(Ok(None)) => {
+                    self.latest = None;
+                    self.upd = Upd::UpToDate;
+                }
+                Msg::Checked(Err(e)) => {
+                    self.upd = Upd::Idle;
+                    self.upd_error = Some(e);
+                }
+                Msg::DownloadProgress(done, total) => {
+                    if matches!(self.upd, Upd::Downloading { .. }) {
+                        self.upd = Upd::Downloading { done, total };
+                    }
+                }
+                Msg::Staged(Ok(s)) => self.upd = Upd::Ready(s),
+                Msg::Staged(Err(e)) => {
+                    self.upd = Upd::Available;
+                    self.upd_error = Some(e);
+                }
             }
+        }
+    }
+
+    /// Fit the window to the screen the first time we learn its size (small laptops).
+    fn fit_window(&mut self, ctx: &egui::Context) {
+        if self.sized {
+            return;
+        }
+        if let Some(m) = ctx.input(|i| i.viewport().monitor_size) {
+            self.sized = true;
+            let w = (m.x * 0.92).clamp(360.0, 520.0);
+            let h = (m.y * 0.86).clamp(400.0, 720.0);
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(w, h)));
         }
     }
 }
 
+// -------------------------------------------------------------------- widgets
+
 fn setup_style(ctx: &egui::Context) {
     let mut v = egui::Visuals::dark();
-    v.panel_fill = Color32::from_rgb(22, 24, 29);
-    v.window_fill = Color32::from_rgb(22, 24, 29);
+    v.panel_fill = BG;
+    v.window_fill = BG;
     v.extreme_bg_color = Color32::from_rgb(14, 15, 19);
-    v.faint_bg_color = Color32::from_rgb(30, 33, 40);
+    v.faint_bg_color = SURFACE;
     v.selection.bg_fill = ACCENT.linear_multiply(0.55);
     v.hyperlink_color = ACCENT;
-    v.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, Color32::from_rgb(44, 48, 58));
+    v.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, BORDER);
+    v.widgets.inactive.corner_radius = 7.into();
+    v.widgets.hovered.corner_radius = 7.into();
+    v.widgets.active.corner_radius = 7.into();
     ctx.set_visuals(v);
     ctx.global_style_mut(|s| {
-        s.spacing.item_spacing = egui::vec2(10.0, 9.0);
-        s.spacing.button_padding = egui::vec2(14.0, 7.0);
-        s.spacing.interact_size.y = 28.0;
+        s.spacing.item_spacing = egui::vec2(10.0, 8.0);
+        s.spacing.button_padding = egui::vec2(12.0, 6.0);
+        s.spacing.interact_size.y = 26.0;
+        s.spacing.scroll.bar_width = 8.0;
     });
 }
 
-fn card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+fn card<R>(ui: &mut egui::Ui, title: Option<&str>, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     egui::Frame::new()
-        .fill(Color32::from_rgb(30, 33, 40))
-        .stroke(egui::Stroke::new(1.0, Color32::from_rgb(44, 48, 58)))
+        .fill(SURFACE)
+        .stroke(egui::Stroke::new(1.0, BORDER))
         .corner_radius(10)
-        .inner_margin(14)
+        .inner_margin(12)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
+            if let Some(t) = title {
+                ui.label(RichText::new(t.to_uppercase()).size(11.0).color(MUTED));
+            }
             add(ui)
         })
         .inner
@@ -234,7 +403,21 @@ fn dot(ui: &mut egui::Ui, color: Color32, filled: bool) {
     }
 }
 
-fn open_folder(path: &PathBuf) {
+fn tab(ui: &mut egui::Ui, text: &str, selected: bool, badge: bool) -> bool {
+    let fill = if selected { Color32::from_rgb(44, 49, 60) } else { Color32::TRANSPARENT };
+    let color = if selected { TEXT } else { MUTED };
+    let resp = ui.add(egui::Button::new(RichText::new(text).color(color)).fill(fill).stroke(egui::Stroke::NONE).corner_radius(8));
+    if badge {
+        ui.painter().circle_filled(resp.rect.right_top() + egui::vec2(-5.0, 6.0), 4.0, ACCENT);
+    }
+    resp.clicked()
+}
+
+fn primary_button(text: &str) -> egui::Button<'static> {
+    egui::Button::new(RichText::new(text.to_string()).size(15.0).color(INK)).fill(ACCENT).corner_radius(8)
+}
+
+fn open_path(path: &PathBuf) {
     let _ = std::fs::create_dir_all(path);
     let opener = if cfg!(target_os = "windows") {
         "explorer"
@@ -246,181 +429,413 @@ fn open_folder(path: &PathBuf) {
     let _ = std::process::Command::new(opener).arg(path).spawn();
 }
 
-impl eframe::App for App {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        self.drain();
-        let busy = self.busy.is_some();
+fn mb(bytes: u64) -> String {
+    format!("{:.1} MB", bytes as f64 / 1_048_576.0)
+}
 
-        egui::CentralPanel::default().show(ui, |ui| {
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Swift").size(26.0).strong().color(ACCENT));
-                ui.label(RichText::new("Launcher").size(26.0).strong());
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(RichText::new(format!("v{}", APP_VERSION)).color(MUTED).small());
-                });
+// -------------------------------------------------------------------- pages
+
+impl App {
+    fn header(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Swift").size(22.0).color(ACCENT));
+            ui.label(RichText::new("Launcher").size(22.0).color(TEXT));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let badge = self.update_available();
+                if tab(ui, "Settings", self.page == Page::Settings, badge) {
+                    self.page = Page::Settings;
+                }
+                if tab(ui, "Home", self.page == Page::Home, false) {
+                    self.page = Page::Home;
+                }
             });
-            ui.label(RichText::new("Max-FPS profile for the official Minecraft Launcher").color(MUTED));
-            ui.add_space(2.0);
+        });
+    }
 
-            // --- warnings / status
-            if !self.launcher_found() {
-                card(ui, |ui| {
-                    ui.label(RichText::new("Minecraft Launcher not set up yet").color(WARN).strong());
-                    ui.label("Open the official Minecraft Launcher once and sign in, close it, then press Install.");
-                    ui.label(RichText::new(self.mc_dir.display().to_string()).color(MUTED).small());
-                });
-            }
-            card(ui, |ui| {
-                ui.horizontal(|ui| match &self.status {
-                    Some(s) => {
-                        dot(ui, ACCENT, true);
-                        ui.label(format!("Installed: Minecraft {}  -  {} mods", s.game_version, s.mod_files.len()));
-                    }
-                    None => {
-                        dot(ui, MUTED, false);
-                        ui.label("Not installed yet");
-                    }
-                });
-            });
-
-            // --- settings
-            let mut retry = false;
-            card(ui, |ui| {
-                ui.add_enabled_ui(!busy, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label("Minecraft version");
-                        match &self.versions {
-                            Versions::Loading => {
-                                ui.spinner();
-                                ui.label(RichText::new("loading...").color(MUTED));
-                            }
-                            Versions::Ready(list) => {
-                                let list = list.clone();
-                                egui::ComboBox::from_id_salt("version")
-                                    .selected_text(&self.selected)
-                                    .width(120.0)
-                                    .show_ui(ui, |ui| {
-                                        for v in &list {
-                                            ui.selectable_value(&mut self.selected, v.clone(), v);
-                                        }
-                                    });
-                            }
-                            Versions::Failed(e) => {
-                                ui.label(RichText::new("could not load").color(BAD));
-                                if ui.button("Retry").clicked() {
-                                    retry = true;
-                                }
-                                ui.label(RichText::new(e).color(MUTED).small());
-                            }
-                        }
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label("Memory (GB)");
-                        ui.add(egui::Slider::new(&mut self.ram, 2..=8));
-                        ui.label(RichText::new(format!("recommended {}", self.recommended_ram)).color(MUTED).small());
-                    });
-                    ui.separator();
-                    ui.label(RichText::new("Performance mods").strong());
-                    egui::Grid::new("mods").num_columns(2).spacing([28.0, 6.0]).show(ui, |ui| {
-                        for (i, m) in self.mods.iter_mut().enumerate() {
-                            let locked = m.slug == "sodium";
-                            let r = ui.add_enabled(!locked, egui::Checkbox::new(&mut m.on, m.label));
-                            if locked {
-                                m.on = true;
-                                r.on_disabled_hover_text(m.about);
-                            } else {
-                                r.on_hover_text(m.about);
-                            }
-                            if i % 2 == 1 {
-                                ui.end_row();
-                            }
-                        }
-                    });
-                    ui.label(RichText::new("Hover a mod to see what it does. Sodium is always installed.").color(MUTED).small());
-                });
-            });
-
-            if retry {
-                self.load_versions();
-            }
-
-            // --- action
-            let ready = matches!(self.versions, Versions::Ready(_)) && !self.selected.is_empty();
-            let label = if self.status.is_some() { "Update Swift" } else { "Install Swift" };
-            let button = egui::Button::new(RichText::new(label).size(16.0).strong().color(Color32::BLACK))
-                .fill(ACCENT)
-                .min_size(egui::vec2(ui.available_width(), 40.0))
-                .corner_radius(8);
-            if ui.add_enabled(ready && !busy, button).clicked() {
-                self.start_install();
-            }
-            if busy || self.progress > 0.0 {
-                ui.add(egui::ProgressBar::new(self.progress).fill(ACCENT).show_percentage());
-            }
-            if self.busy.is_none() && self.last_error.is_none() && self.progress >= 1.0 {
-                ui.label(
-                    RichText::new("Done. Open the Minecraft Launcher, pick \"Swift\" next to Play, and press Play.")
-                        .color(ACCENT),
-                );
-            }
-
-            // --- log (takes the remaining height, leaving room for the footer)
-            let height = (ui.available_height() - 88.0).max(70.0);
+    fn notice_banner(&mut self, ui: &mut egui::Ui) {
+        let mut dismiss = false;
+        if let Some(n) = &self.notice {
+            let color = if n.good { ACCENT } else { WARN };
             egui::Frame::new()
-                .fill(Color32::from_rgb(14, 15, 19))
-                .corner_radius(8)
+                .fill(color.linear_multiply(0.12))
+                .stroke(egui::Stroke::new(1.0, color.linear_multiply(0.6)))
+                .corner_radius(10)
                 .inner_margin(10)
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    egui::ScrollArea::vertical().max_height(height).min_scrolled_height(height).stick_to_bottom(true).auto_shrink([false, false]).show(ui, |ui| {
-                        if self.log.is_empty() {
-                            ui.label(RichText::new("Activity will show here.").color(MUTED).monospace());
-                        }
-                        for line in &self.log {
-                            let color = if line.starts_with("Error") {
-                                BAD
-                            } else if line.trim_start().starts_with('+') {
-                                ACCENT
-                            } else {
-                                Color32::from_rgb(200, 204, 212)
-                            };
-                            ui.label(RichText::new(line).monospace().small().color(color));
-                        }
-                    });
+                    ui.label(RichText::new(&n.text).color(color));
+                    if ui.small_button("Dismiss").clicked() {
+                        dismiss = true;
+                    }
                 });
+        }
+        if dismiss {
+            self.notice = None;
+        }
+    }
 
-            // --- footer
-            ui.horizontal(|ui| {
-                if ui.add_enabled(!busy, egui::Button::new("Open game folder")).clicked() {
-                    open_folder(&game_dir(&self.mc_dir));
+    fn update_banner(&mut self, ui: &mut egui::Ui) {
+        if !self.update_available() {
+            return;
+        }
+        let Some(rel) = &self.latest else { return };
+        let text = if matches!(self.upd, Upd::Ready(_)) {
+            format!("Version {} is ready to install", rel.version)
+        } else {
+            format!("Version {} is available", rel.version)
+        };
+        let mut open = false;
+        egui::Frame::new()
+            .fill(ACCENT.linear_multiply(0.12))
+            .stroke(egui::Stroke::new(1.0, ACCENT.linear_multiply(0.6)))
+            .corner_radius(10)
+            .inner_margin(10)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    dot(ui, ACCENT, true);
+                    ui.label(RichText::new(text).color(ACCENT));
+                    if ui.button("View update").clicked() {
+                        open = true;
+                    }
+                });
+            });
+        if open {
+            self.page = Page::Settings;
+        }
+    }
+
+    fn home(&mut self, ui: &mut egui::Ui) {
+        let busy = self.busy.is_some();
+        self.notice_banner(ui);
+        self.update_banner(ui);
+
+        if !self.launcher_found() {
+            card(ui, None, |ui| {
+                ui.label(RichText::new("Minecraft Launcher not set up yet").color(WARN));
+                ui.label("Open the official Minecraft Launcher once and sign in, close it, then press Install.");
+                ui.label(RichText::new(self.mc_dir.display().to_string()).color(MUTED).small());
+            });
+        }
+
+        let mut retry = false;
+        card(ui, Some("Setup"), |ui| {
+            ui.horizontal_wrapped(|ui| match &self.status {
+                Some(s) => {
+                    dot(ui, ACCENT, true);
+                    ui.label(RichText::new(format!("Installed: Minecraft {}  -  {} mods", s.game_version, s.mod_files.len())).color(ACCENT));
                 }
-                let installed = self.status.is_some();
-                let text = if self.confirm_remove { "Click again to confirm" } else { "Remove Swift" };
-                let rm = egui::Button::new(RichText::new(text).color(if self.confirm_remove { BAD } else { Color32::WHITE }));
-                let resp = ui.add_enabled(!busy && (installed || self.confirm_remove), rm);
-                if resp.clicked() {
-                    if self.confirm_remove {
-                        self.start_remove();
-                    } else {
-                        self.confirm_remove = true;
+                None => {
+                    dot(ui, MUTED, false);
+                    ui.label(RichText::new("Not installed yet").color(MUTED));
+                }
+            });
+            ui.add_enabled_ui(!busy, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Minecraft version");
+                    match &self.versions {
+                        Versions::Loading => {
+                            ui.spinner();
+                            ui.label(RichText::new("loading...").color(MUTED));
+                        }
+                        Versions::Ready(list) => {
+                            let list = list.clone();
+                            egui::ComboBox::from_id_salt("version").selected_text(&self.selected).width(110.0).show_ui(ui, |ui| {
+                                for v in &list {
+                                    ui.selectable_value(&mut self.selected, v.clone(), v);
+                                }
+                            });
+                        }
+                        Versions::Failed(e) => {
+                            ui.label(RichText::new("could not load").color(BAD));
+                            if ui.button("Retry").clicked() {
+                                retry = true;
+                            }
+                            ui.label(RichText::new(e).color(MUTED).small());
+                        }
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Memory");
+                    ui.spacing_mut().slider_width = (ui.available_width() - 130.0).clamp(70.0, 220.0);
+                    ui.add(egui::Slider::new(&mut self.ram, 2..=8).suffix(" GB"));
+                    ui.label(RichText::new(format!("recommended {}", self.recommended_ram)).color(MUTED).small());
+                });
+                ui.separator();
+                ui.label(RichText::new("Performance mods").color(TEXT));
+                egui::Grid::new("mods").num_columns(2).spacing([24.0, 6.0]).show(ui, |ui| {
+                    for (i, m) in self.mods.iter_mut().enumerate() {
+                        let locked = m.slug == "sodium";
+                        let r = ui.add_enabled(!locked, egui::Checkbox::new(&mut m.on, m.label));
+                        if locked {
+                            m.on = true;
+                            r.on_disabled_hover_text(m.about);
+                        } else {
+                            r.on_hover_text(m.about);
+                        }
+                        if i % 2 == 1 {
+                            ui.end_row();
+                        }
+                    }
+                });
+                ui.label(RichText::new("Hover a mod to see what it does. Sodium is always installed.").color(MUTED).small());
+            });
+        });
+        if retry {
+            self.load_versions();
+        }
+
+        if !self.log.is_empty() {
+            card(ui, Some("Activity"), |ui| {
+                egui::ScrollArea::vertical().max_height(130.0).stick_to_bottom(true).auto_shrink([false, true]).show(ui, |ui| {
+                    for line in &self.log {
+                        let color = if line.starts_with("Error") {
+                            BAD
+                        } else if line.trim_start().starts_with('+') {
+                            ACCENT
+                        } else {
+                            Color32::from_rgb(200, 204, 212)
+                        };
+                        ui.label(RichText::new(line).monospace().size(11.5).color(color));
+                    }
+                });
+            });
+        }
+
+        ui.horizontal_wrapped(|ui| {
+            if ui.add_enabled(!busy, egui::Button::new("Open game folder")).clicked() {
+                open_path(&game_dir(&self.mc_dir));
+            }
+            let text = if self.confirm_remove { "Click again to confirm" } else { "Remove Swift" };
+            let color = if self.confirm_remove { BAD } else { TEXT };
+            let resp = ui.add_enabled(!busy && (self.status.is_some() || self.confirm_remove), egui::Button::new(RichText::new(text).color(color)));
+            if resp.clicked() {
+                if self.confirm_remove {
+                    self.start_remove();
+                } else {
+                    self.confirm_remove = true;
+                }
+            }
+            resp.on_hover_text("Removes the Swift profile and its mods. Your worlds and settings are kept.");
+            if self.confirm_remove && ui.button("Cancel").clicked() {
+                self.confirm_remove = false;
+            }
+        });
+    }
+
+    /// Pinned at the bottom of the Home page so Install is always reachable on short screens.
+    fn action_bar(&mut self, ui: &mut egui::Ui) {
+        let busy = self.busy.is_some();
+        if busy || self.progress > 0.0 {
+            ui.add(egui::ProgressBar::new(self.progress).fill(ACCENT).show_percentage());
+        }
+        let ready = matches!(self.versions, Versions::Ready(_)) && !self.selected.is_empty();
+        let label = if self.status.is_some() { "Update Swift" } else { "Install Swift" };
+        let button = primary_button(label).min_size(egui::vec2(ui.available_width(), 38.0));
+        if ui.add_enabled(ready && !busy, button).clicked() {
+            self.start_install();
+        }
+        if self.busy.is_none() && self.last_error.is_none() && self.progress >= 1.0 {
+            ui.label(RichText::new("Done. Open the Minecraft Launcher, pick \"Swift\" next to Play, and press Play.").color(ACCENT));
+        }
+        if let Some(e) = &self.last_error {
+            ui.label(RichText::new(e).color(BAD).small());
+        }
+    }
+
+    fn settings_page(&mut self, ui: &mut egui::Ui) {
+        self.notice_banner(ui);
+        self.updates_card(ui);
+
+        let mut changed = false;
+        card(ui, Some("General"), |ui| {
+            if ui.checkbox(&mut self.settings.check_on_startup, "Check for updates when Swift Launcher starts").changed() {
+                changed = true;
+            }
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Interface size");
+                ui.spacing_mut().slider_width = (ui.available_width() - 150.0).clamp(70.0, 200.0);
+                let mut pct = (self.settings.ui_scale * 100.0).round() as u32;
+                if ui.add(egui::Slider::new(&mut pct, 80..=140).suffix("%")).changed() {
+                    self.settings.ui_scale = pct as f32 / 100.0;
+                    self.ctx.set_zoom_factor(self.settings.ui_scale);
+                    changed = true;
+                }
+                if ui.small_button("Reset").clicked() {
+                    self.settings.ui_scale = 1.0;
+                    self.ctx.set_zoom_factor(1.0);
+                    changed = true;
+                }
+            });
+            ui.label(RichText::new("Tip: make it smaller on a small laptop screen. Ctrl and + / - also work.").color(MUTED).small());
+        });
+        if changed {
+            let _ = settings::save(&self.settings);
+        }
+
+        card(ui, Some("About"), |ui| {
+            ui.label(format!("{} {}", APP_NAME, APP_VERSION));
+            ui.label(RichText::new(format!("Minecraft folder: {}", self.mc_dir.display())).color(MUTED).small());
+            ui.label(RichText::new(format!("Launcher data: {}", settings::data_dir().display())).color(MUTED).small());
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Open launcher data folder").clicked() {
+                    open_path(&settings::data_dir());
+                }
+                ui.hyperlink_to("GitHub", format!("https://github.com/{}", update::UPDATE_REPO));
+            });
+        });
+    }
+
+    fn updates_card(&mut self, ui: &mut egui::Ui) {
+        let current = update::current_version();
+        let mut action = UpdAction::None;
+        let busy = self.busy.is_some();
+
+        card(ui, Some("Updates"), |ui| {
+            egui::Grid::new("versions").num_columns(2).spacing([20.0, 4.0]).show(ui, |ui| {
+                ui.label(RichText::new("Current version").color(MUTED));
+                ui.label(format!("v{}", current));
+                ui.end_row();
+                ui.label(RichText::new("Latest version").color(MUTED));
+                match (&self.latest, &self.upd) {
+                    (Some(r), _) => ui.label(format!("v{}", r.version)),
+                    (None, Upd::Checking) => ui.label(RichText::new("checking...").color(MUTED)),
+                    (None, Upd::UpToDate) => ui.label(RichText::new("no releases yet").color(MUTED)),
+                    _ => ui.label(RichText::new("not checked yet").color(MUTED)),
+                };
+                ui.end_row();
+            });
+
+            ui.horizontal_wrapped(|ui| {
+                match &self.upd {
+                    Upd::Checking => {
+                        ui.spinner();
+                        ui.label("Checking for updates...");
+                    }
+                    Upd::UpToDate => {
+                        dot(ui, ACCENT, true);
+                        ui.label("You are up to date.");
+                    }
+                    Upd::Available => {
+                        dot(ui, ACCENT, true);
+                        ui.label(RichText::new("A new version is available.").color(ACCENT));
+                    }
+                    Upd::Downloading { done, total } => {
+                        ui.spinner();
+                        ui.label(format!("Downloading and verifying... {}", if *total > 0 { format!("{} / {}", mb(*done), mb(*total)) } else { mb(*done) }));
+                    }
+                    Upd::Ready(_) => {
+                        dot(ui, ACCENT, true);
+                        ui.label(RichText::new("Downloaded and verified. Restart to finish installing.").color(ACCENT));
+                    }
+                    Upd::Idle => {
+                        dot(ui, MUTED, false);
+                        ui.label(RichText::new("Not checked yet.").color(MUTED));
                     }
                 }
-                resp.on_hover_text("Removes the Swift profile and its mods. Your worlds and settings are kept.");
-                if self.confirm_remove && ui.button("Cancel").clicked() {
-                    self.confirm_remove = false;
+            });
+            if let Upd::Downloading { done, total } = &self.upd {
+                let f = if *total > 0 { *done as f32 / *total as f32 } else { 0.0 };
+                ui.add(egui::ProgressBar::new(f).fill(ACCENT).show_percentage());
+            }
+            if let Some(e) = &self.upd_error {
+                ui.label(RichText::new(e).color(BAD).small());
+            }
+            if let Err(e) = &self.can_update {
+                ui.label(RichText::new(e).color(WARN).small());
+            }
+
+            // A newer release that has nothing we can install on this computer.
+            if let (Some(r), Upd::Available) = (&self.latest, &self.upd) {
+                if r.asset.is_none() || r.checksums.is_none() {
+                    ui.label(RichText::new("This release has no verified download for your system.").color(WARN).small());
+                    ui.hyperlink_to("Open release page", &r.page_url);
                 }
+            }
+
+            ui.horizontal_wrapped(|ui| {
+                let idle = !matches!(self.upd, Upd::Checking | Upd::Downloading { .. });
+                if ui.add_enabled(idle, egui::Button::new("Check for Updates")).clicked() {
+                    action = UpdAction::Check;
+                }
+                let can_download = matches!(self.upd, Upd::Available)
+                    && self.can_update.is_ok()
+                    && self.latest.as_ref().map_or(false, |r| r.asset.is_some() && r.checksums.is_some());
+                if matches!(self.upd, Upd::Available | Upd::Downloading { .. }) && ui.add_enabled(can_download, primary_button("Update Now")).clicked() {
+                    action = UpdAction::Download;
+                }
+                if matches!(self.upd, Upd::Ready(_)) {
+                    let resp = ui.add_enabled(!busy, primary_button("Restart Now"));
+                    if resp.clicked() {
+                        action = UpdAction::Restart;
+                    }
+                    if busy {
+                        resp.on_disabled_hover_text("Wait for the current install to finish first.");
+                    }
+                }
+            });
+
+            if let Some(r) = &self.latest {
+                if r.is_newer_than(&current) && !r.notes.is_empty() {
+                    egui::CollapsingHeader::new(format!("What's new in v{}", r.version)).default_open(true).show(ui, |ui| {
+                        egui::ScrollArea::vertical().max_height(150.0).auto_shrink([false, true]).show(ui, |ui| {
+                            ui.label(RichText::new(update::plain_notes(&r.notes)).color(Color32::from_rgb(200, 204, 212)).size(12.5));
+                        });
+                    });
+                }
+            }
+        });
+
+        match action {
+            UpdAction::Check => self.start_check(),
+            UpdAction::Download => self.start_download(),
+            UpdAction::Restart => self.restart_to_update(),
+            UpdAction::None => {}
+        }
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.drain();
+        let ctx = ui.ctx().clone();
+        self.fit_window(&ctx);
+
+        let bar_frame = |top: bool| {
+            egui::Frame::new().fill(BG).inner_margin(egui::Margin::symmetric(14, 8)).stroke(egui::Stroke::new(if top { 0.0 } else { 1.0 }, BORDER))
+        };
+        egui::Panel::top("header").frame(bar_frame(true)).show(ui, |ui| self.header(ui));
+        if self.page == Page::Home {
+            egui::Panel::bottom("action").frame(bar_frame(false)).show(ui, |ui| self.action_bar(ui));
+        }
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::symmetric(14, 6))).show(ui, |ui| {
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                ui.add_space(2.0);
+                match self.page {
+                    Page::Home => self.home(ui),
+                    Page::Settings => self.settings_page(ui),
+                }
+                ui.add_space(6.0);
             });
         });
     }
 }
 
 fn main() -> eframe::Result {
+    // Started as the update helper? Do the swap and exit; no window.
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(parsed) = update::parse_apply_args(&args) {
+        if let Ok(a) = parsed {
+            let _ = update::apply_update(&a, &update::ApplyConfig::default(), &update::updates_dir());
+        }
+        return Ok(());
+    }
+
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Swift Launcher")
-            .with_inner_size([540.0, 720.0])
-            .with_min_inner_size([480.0, 620.0]),
+            .with_inner_size([500.0, 620.0])
+            .with_min_inner_size([340.0, 360.0]),
         ..Default::default()
     };
     eframe::run_native("Swift Launcher", options, Box::new(|cc| Ok(Box::new(App::new(cc)))))

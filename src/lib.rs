@@ -10,6 +10,9 @@
 //! You then pick "Swift" in the normal Minecraft Launcher and press Play, signing in with
 //! your own Microsoft account. Nothing runs in the background while you play.
 
+pub mod settings;
+pub mod update;
+
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha512};
 use std::collections::HashSet;

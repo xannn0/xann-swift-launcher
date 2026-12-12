@@ -32,3 +32,28 @@ Open the official launcher once before the first run so it creates its profile f
 - **Remove Swift** (button, or `--uninstall`) deletes the Swift profile and the mods Swift installed. Your worlds, settings and
   your own mods stay in the `swift` folder inside `.minecraft`.
 - The window uses OpenGL. If it won't open on an old PC or VM, use `swift-launcher-cli` instead.
+
+## Updates
+
+Swift Launcher updates itself from this repository's GitHub Releases.
+
+- It checks when it starts (turn this off in **Settings**) and you can press **Check for Updates** any time.
+- **Update Now** downloads the Windows x64 build and `SHA256SUMS.txt`, verifies the SHA-256, and only then offers **Restart Now**.
+- A helper copy of the current program waits for the launcher to close, swaps in the new version, starts it, and watches it for
+  a few seconds. If the new version crashes, the previous version is restored automatically and you see a notice.
+- Only `github.com/xannn0/xann-swift-launcher` is trusted, over HTTPS. Your Minecraft profiles, worlds and mods are never touched.
+- Updates need the launcher to be in a folder you can write to (not `Program Files`).
+- Version 1.0.0 had no updater: download 1.1.0 once by hand, then it updates itself from then on.
+
+## Publishing a new version (maintainers)
+
+1. Change `version` in `Cargo.toml` (for example `1.2.0`) and add a `## 1.2.0` section to `CHANGELOG.md`.
+2. Commit and push to `main`.
+3. Tag and push: `git tag v1.2.0 && git push origin v1.2.0`.
+
+The workflow refuses to publish if the tag and `Cargo.toml` version differ. Otherwise it tests, builds Windows x64, and publishes
+`swift-launcher-windows-x64.exe`, `swift-launcher-cli-windows-x64.exe` and `SHA256SUMS.txt` with the changelog section as release notes.
+Installed launchers will then offer the update.
+
+If an update ever fails badly, a leftover `swift-launcher.exe.old` next to the program is the previous version: rename it back.
+The updater writes `update.log` to `%APPDATA%\SwiftLauncher\updates`.
