@@ -534,22 +534,31 @@ impl App {
 
 fn setup_style(ctx: &egui::Context) {
     let mut v = egui::Visuals::dark();
-    v.panel_fill = BG;
-    v.window_fill = BG;
-    v.extreme_bg_color = Color32::from_rgb(14, 15, 19);
-    v.faint_bg_color = SURFACE;
-    v.selection.bg_fill = ACCENT.linear_multiply(0.55);
+    v.panel_fill = Color32::from_rgb(10, 14, 18);
+    v.window_fill = Color32::from_rgb(10, 14, 18);
+    v.extreme_bg_color = Color32::from_rgb(6, 9, 13);
+    v.faint_bg_color = Color32::from_rgb(22, 29, 36);
+    v.code_bg_color = Color32::from_rgb(12, 18, 23);
+    v.selection.bg_fill = ACCENT.linear_multiply(0.42);
     v.hyperlink_color = ACCENT;
-    v.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, BORDER);
-    v.widgets.inactive.corner_radius = 7.into();
-    v.widgets.hovered.corner_radius = 7.into();
-    v.widgets.active.corner_radius = 7.into();
+    v.widgets.noninteractive.bg_fill = Color32::from_rgb(17, 23, 29);
+    v.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, Color32::from_rgb(38, 53, 59));
+    v.widgets.inactive.bg_fill = Color32::from_rgb(25, 33, 39);
+    v.widgets.inactive.fg_stroke = egui::Stroke::new(1.0, TEXT);
+    v.widgets.hovered.bg_fill = Color32::from_rgb(36, 54, 57);
+    v.widgets.hovered.fg_stroke = egui::Stroke::new(1.0, Color32::WHITE);
+    v.widgets.active.bg_fill = ACCENT;
+    v.widgets.active.fg_stroke = egui::Stroke::new(1.0, INK);
+    v.widgets.inactive.corner_radius = 10.into();
+    v.widgets.hovered.corner_radius = 10.into();
+    v.widgets.active.corner_radius = 10.into();
+    v.window_corner_radius = 14.into();
     ctx.set_visuals(v);
     ctx.global_style_mut(|s| {
-        s.spacing.item_spacing = egui::vec2(10.0, 8.0);
-        s.spacing.button_padding = egui::vec2(12.0, 6.0);
-        s.spacing.interact_size.y = 26.0;
-        s.spacing.scroll.bar_width = 8.0;
+        s.spacing.item_spacing = egui::vec2(12.0, 10.0);
+        s.spacing.button_padding = egui::vec2(15.0, 9.0);
+        s.spacing.interact_size.y = 34.0;
+        s.spacing.scroll.bar_width = 7.0;
     });
 }
 
