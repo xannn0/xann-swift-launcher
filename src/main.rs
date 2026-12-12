@@ -2,6 +2,7 @@
 #![cfg_attr(all(target_os = "windows", not(debug_assertions)), windows_subsystem = "windows")]
 
 use eframe::egui::{self, Color32, RichText};
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::thread;
@@ -30,6 +31,8 @@ enum Msg {
     Staged(Res<Staged>),
     ModHits { reset: bool, game: String, result: Res<(Vec<ModHit>, u32)> },
     ModDone { result: Res<Option<Extra>> },
+    ModActivity(String),
+    ModIcon { slug: String, bytes: Option<Vec<u8>> },
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -105,6 +108,9 @@ struct App {
     mod_loading: bool,
     mod_error: Option<String>,
     mod_busy: Option<String>,
+    mod_activity: Option<String>,
+    mod_icons: HashMap<String, egui::TextureHandle>,
+    mod_icon_loading: HashSet<String>,
     extras: Vec<Extra>,
     // updates
     settings: Settings,
@@ -165,6 +171,9 @@ impl App {
             mod_loading: false,
             mod_error: None,
             mod_busy: None,
+            mod_activity: None,
+            mod_icons: HashMap::new(),
+            mod_icon_loading: HashSet::new(),
             extras: Vec::new(),
             can_update: update::self_exe().and_then(|p| update::check_writable(&p)),
             upd: Upd::Idle,
@@ -208,6 +217,22 @@ impl App {
         self.status.as_ref().map(|s| s.game_version.clone()).unwrap_or_else(|| self.selected.clone())
     }
 
+    fn ensure_mod_icons(&mut self) {
+        let requests: Vec<(String, String)> = self.mod_hits.iter()
+            .filter(|h| !h.icon_url.is_empty() && !self.mod_icons.contains_key(&h.slug) && !self.mod_icon_loading.contains(&h.slug))
+            .map(|h| (h.slug.clone(), h.icon_url.clone()))
+            .collect();
+        for (slug, url) in requests {
+            self.mod_icon_loading.insert(slug.clone());
+            let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+            thread::spawn(move || {
+                let bytes = mods::fetch_icon(&Net::new(), &url).ok().flatten();
+                let _ = tx.send(Msg::ModIcon { slug, bytes });
+                ctx.request_repaint();
+            });
+        }
+    }
+
     fn start_mod_search(&mut self, reset: bool) {
         let game = self.target_game();
         if game.is_empty() || self.mod_loading {
@@ -239,11 +264,17 @@ impl App {
             return;
         }
         self.mod_busy = Some(hit_slug.clone());
+        self.mod_activity = Some(format!("Preparing {} for Minecraft {}...", title, game));
         self.mod_error = None;
         let dir = game_dir(&self.mc_dir);
         let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
         thread::spawn(move || {
-            let result = mods::install_extra(&Net::new(), &Config::from_env(), &dir, &game, &hit_slug, &title, &|_| {}).map(Some);
+            let (log_tx, log_ctx) = (tx.clone(), ctx.clone());
+            let log = move |message: &str| {
+                let _ = log_tx.send(Msg::ModActivity(message.to_string()));
+                log_ctx.request_repaint();
+            };
+            let result = mods::install_extra(&Net::new(), &Config::from_env(), &dir, &game, &hit_slug, &title, &log).map(Some);
             let _ = tx.send(Msg::ModDone { result });
             ctx.request_repaint();
         });
@@ -419,10 +450,28 @@ impl App {
                 }
                 Msg::ModDone { result, .. } => {
                     self.mod_busy = None;
+                    self.mod_activity = None;
                     if let Err(e) = result {
                         self.mod_error = Some(e);
                     }
                     self.extras = mods::list_extras(&game_dir(&self.mc_dir));
+                }
+                Msg::ModActivity(message) => self.mod_activity = Some(message),
+                Msg::ModIcon { slug, bytes } => {
+                    self.mod_icon_loading.remove(&slug);
+                    if let Some(bytes) = bytes {
+                        if let Ok(decoded) = image::load_from_memory(&bytes) {
+                            let rgba = decoded.thumbnail(96, 96).to_rgba8();
+                            let size = [rgba.width() as usize, rgba.height() as usize];
+                            let color = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
+                            let texture = self.ctx.load_texture(
+                                format!("mod-icon-{}", slug),
+                                color,
+                                egui::TextureOptions::LINEAR,
+                            );
+                            self.mod_icons.insert(slug, texture);
+                        }
+                    }
                 }
                 Msg::Log(l) => self.log.push(l),
                 Msg::Progress(p) => self.progress = p,
@@ -866,7 +915,8 @@ impl App {
                 self.start_install();
             }
             if self.status.is_some() {
-                let launch = egui::Button::new(RichText::new("Launch Minecraft").size(14.0).color(INK))
+                let launch_label = if self.busy == Some(Task::Launch) { "Starting Minecraft..." } else { "Launch Minecraft" };
+                let launch = egui::Button::new(RichText::new(launch_label).size(14.0).color(INK))
                     .fill(ACCENT)
                     .corner_radius(8)
                     .min_size(egui::vec2((ui.available_width()).max(120.0), 38.0));
@@ -878,12 +928,19 @@ impl App {
         if self.busy.is_none() && self.last_error.is_none() && self.progress >= 1.0 {
             ui.label(RichText::new("Minecraft is installed. Choose an offline player name and launch directly here.").color(ACCENT));
         }
+        if self.busy == Some(Task::Launch) {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(RichText::new("Starting Minecraft... this can take a moment.").color(MUTED).small());
+            });
+        }
         if let Some(e) = &self.last_error {
             ui.label(RichText::new(e).color(BAD).small());
         }
     }
 
     fn mods_page(&mut self, ui: &mut egui::Ui) {
+        self.ensure_mod_icons();
         let game = self.target_game();
         ui.label(RichText::new("Mods").size(22.0).color(TEXT));
         if game.is_empty() {
@@ -912,6 +969,13 @@ impl App {
         let mut install: Option<(String, String)> = None;
         let mut remove: Option<String> = None;
         let busy = self.mod_busy.clone();
+        if busy.is_some() {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(RichText::new(self.mod_activity.as_deref().unwrap_or("Downloading mod and required dependencies...")).color(ACCENT).small());
+            });
+            ui.add(egui::ProgressBar::new(0.42).animate(true).fill(ACCENT).text("Working..."));
+        }
         if !self.extras.is_empty() {
             card(ui, Some("Your mods"), |ui| {
                 for e in &self.extras {
@@ -931,8 +995,16 @@ impl App {
         }
         let builtin: Vec<&str> = MODS.iter().map(|m| m.0).collect();
         for h in &self.mod_hits {
+            let icon = self.mod_icons.get(&h.slug);
             card(ui, None, |ui| {
                 ui.horizontal(|ui| {
+                    if let Some(texture) = icon {
+                        ui.add(egui::Image::new((texture.id(), egui::vec2(52.0, 52.0))).corner_radius(8.0));
+                    } else {
+                        let (rect, _) = ui.allocate_exact_size(egui::vec2(52.0, 52.0), egui::Sense::hover());
+                        ui.painter().rect_filled(rect, 8.0, SURFACE);
+                        ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, h.title.chars().next().unwrap_or('?').to_string(), egui::FontId::proportional(22.0), MUTED);
+                    }
                     ui.vertical(|ui| {
                         ui.set_max_width((ui.available_width() - 110.0).max(100.0));
                         ui.label(RichText::new(&h.title).size(15.0).color(TEXT));
