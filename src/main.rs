@@ -1056,7 +1056,7 @@ impl App {
                     }
                     Upd::Ready(_) => {
                         dot(ui, ACCENT, true);
-                        ui.label(RichText::new("Downloaded and verified. Restart to finish installing.").color(ACCENT));
+                        ui.label(RichText::new("Downloaded and verified. Click Relaunch Launcher to apply the update.").color(ACCENT));
                     }
                     Upd::Idle => {
                         dot(ui, MUTED, false);
@@ -1091,11 +1091,11 @@ impl App {
                 let can_download = matches!(self.upd, Upd::Available)
                     && self.can_update.is_ok()
                     && self.latest.as_ref().map_or(false, |r| r.asset.is_some() && r.checksums.is_some());
-                if matches!(self.upd, Upd::Available | Upd::Downloading { .. }) && ui.add_enabled(can_download, primary_button("Update Now")).clicked() {
+                if matches!(self.upd, Upd::Available | Upd::Downloading { .. }) && ui.add_enabled(can_download, primary_button("Download Update")).clicked() {
                     action = UpdAction::Download;
                 }
                 if matches!(self.upd, Upd::Ready(_)) {
-                    let resp = ui.add_enabled(!busy, primary_button("Restart Now"));
+                    let resp = ui.add_enabled(!busy, primary_button("Relaunch Launcher"));
                     if resp.clicked() {
                         action = UpdAction::Restart;
                     }
