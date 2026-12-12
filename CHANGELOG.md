@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.2.1
+
+- Improved the self-updater flow: after **Download Update** finishes and verifies the new executable, the action changes to **Relaunch Launcher** to apply it safely.
+- Clarified the update status so users know when the download is ready to apply.
+
 Release notes for each version. When a release is published, the matching section becomes the GitHub release notes shown to users.
 
 ## 1.2.0
