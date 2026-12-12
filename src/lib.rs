@@ -15,12 +15,12 @@ pub mod settings;
 pub mod update;
 
 use serde_json::{json, Map, Value};
-use sha2::{Digest, Sha512};
+use sha2::{Digest, Sha256, Sha512};
 use std::collections::HashSet;
 use std::env;
 use std::fmt::Write as _;
 use std::fs;
-use std::io::Read;
+use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -288,6 +288,117 @@ impl Net {
     }
 }
 
+// ------------------------------------------------------------------ Managed Eclipse Temurin runtimes
+
+fn find_java_executable(root: &Path) -> Option<PathBuf> {
+    if !root.is_dir() { return None; }
+    let wanted = if cfg!(windows) { "java.exe" } else { "java" };
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let entries = fs::read_dir(dir).ok()?;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.file_name().and_then(|n| n.to_str()) == Some(wanted) {
+                return Some(path);
+            }
+        }
+    }
+    None
+}
+
+fn required_java_major(mc_dir: &Path, game: &str) -> u32 {
+    let metadata = mc_dir.join("versions").join(game).join(format!("{}.json", game));
+    if let Ok(bytes) = fs::read(metadata) {
+        if let Ok(value) = serde_json::from_slice::<Value>(&bytes) {
+            if let Some(major) = value["javaVersion"]["majorVersion"].as_u64() {
+                return major as u32;
+            }
+        }
+    }
+
+    // Compatibility fallback for version metadata that omits javaVersion.
+    let parts: Vec<u32> = game.split('.').filter_map(|p| p.parse().ok()).collect();
+    if parts.first() == Some(&1) {
+        let minor = *parts.get(1).unwrap_or(&0);
+        let patch = *parts.get(2).unwrap_or(&0);
+        return match minor {
+            0..=16 => 8,
+            17 => 16,
+            18..=19 => 17,
+            20 if patch < 5 => 17,
+            20..=21 => 21,
+            _ => 21,
+        };
+    }
+    if parts.first().copied().unwrap_or(0) >= 26 { 25 } else { 21 }
+}
+
+fn ensure_temurin_runtime(net: &Net, mc_dir: &Path, major: u32, log: &dyn Fn(&str)) -> Res<PathBuf> {
+    if !cfg!(all(target_os = "windows", target_arch = "x86_64")) {
+        return Err("Automatic Temurin runtime installation currently supports Windows x64 only.".into());
+    }
+    let runtime_root = mc_dir.join("runtime").join(format!("temurin-{}", major));
+    if let Some(java) = find_java_executable(&runtime_root) {
+        log(&format!("Reusing Eclipse Temurin Java {}.", major));
+        return Ok(java);
+    }
+
+    log(&format!("Downloading Eclipse Temurin Java {} (Windows x64)...", major));
+    let api = format!(
+        "https://api.adoptium.net/v3/assets/latest/{}/hotspot?architecture=x64&image_type=jre&os=windows&vendor=eclipse",
+        major
+    );
+    let assets = net.json(&api)?;
+    let package = assets.get(0).and_then(|a| a.get("binary")).and_then(|b| b.get("package"))
+        .ok_or("Adoptium did not return a Windows x64 JRE package.")?;
+    let url = package["link"].as_str().ok_or("Adoptium package is missing its download URL.")?;
+    let expected = package["checksum"].as_str().ok_or("Adoptium package is missing its SHA-256 checksum.")?;
+    let size = package["size"].as_u64().unwrap_or(0);
+    if size == 0 || size > MAX_MOD_BYTES {
+        return Err(format!("Temurin Java {} archive has an unexpected size ({} bytes).", major, size));
+    }
+    let bytes = net.get(url)?.ok_or("Temurin Java download was not found.")?;
+    if bytes.len() as u64 != size {
+        return Err(format!("Temurin Java download is incomplete ({} of {} bytes).", bytes.len(), size));
+    }
+    let actual = format!("{:x}", Sha256::digest(&bytes));
+    if !actual.eq_ignore_ascii_case(expected) {
+        return Err("Temurin Java download failed SHA-256 verification; the archive was discarded.".into());
+    }
+
+    fs::create_dir_all(&runtime_root).map_err(|e| format!("Could not create Java runtime folder: {}", e))?;
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes))
+        .map_err(|e| format!("Temurin Java archive is invalid: {}", e))?;
+    if archive.len() > 10000 {
+        return Err("Temurin Java archive contains an unexpected number of files.".into());
+    }
+    let mut expanded = 0u64;
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index).map_err(|e| format!("Could not read Java archive: {}", e))?;
+        expanded = expanded.saturating_add(entry.size());
+        if expanded > 512 * 1024 * 1024 {
+            return Err("Temurin Java archive expands beyond the safety limit.".into());
+        }
+        let relative = entry.enclosed_name().ok_or("Temurin Java archive contains an unsafe path.")?.to_path_buf();
+        let output = runtime_root.join(relative);
+        if entry.is_dir() {
+            fs::create_dir_all(&output).map_err(|e| format!("Could not create Java folder: {}", e))?;
+        } else {
+            if let Some(parent) = output.parent() {
+                fs::create_dir_all(parent).map_err(|e| format!("Could not create Java folder: {}", e))?;
+            }
+            let mut file = fs::File::create(&output).map_err(|e| format!("Could not write Java file: {}", e))?;
+            std::io::copy(&mut entry, &mut file).map_err(|e| format!("Could not extract Java file: {}", e))?;
+        }
+    }
+    let java = find_java_executable(&runtime_root)
+        .ok_or("Temurin archive was extracted, but bin/java.exe could not be found.")?;
+    log(&format!("Eclipse Temurin Java {} installed and verified.", major));
+    Ok(java)
+}
+
 // ------------------------------------------------------------------ Fabric / Modrinth
 
 fn stable_game_versions(net: &Net, cfg: &Config) -> Res<Vec<String>> {
@@ -455,7 +566,7 @@ fn download_verified(net: &Net, file: &Value, dir: &Path) -> Res<(String, bool)>
 
 // ------------------------------------------------------------------ install steps
 
-fn install_fabric(_net: &Net, _cfg: &Config, mc_dir: &Path, game: &str, log: &dyn Fn(&str)) -> Res<String> {
+fn install_fabric(net: &Net, _cfg: &Config, mc_dir: &Path, game: &str, log: &dyn Fn(&str)) -> Res<(String, u32)> {
     use mc_launcher_core::prelude::{InstallRequest, JavaInstallPolicy, Launcher, LoaderSpec, LoaderVersion};
 
     log(&format!("Installing Minecraft {} and its complete runtime files...", game));
@@ -468,17 +579,11 @@ fn install_fabric(_net: &Net, _cfg: &Config, mc_dir: &Path, game: &str, log: &dy
     let installed = launcher.install(request).map_err(|e| format!("Minecraft/Fabric installation failed: {}", e))?;
     log(&format!("Installed vanilla Minecraft and Fabric profile {}", installed.version_id));
 
-    // Mojang's runtime manifest tells us which Java component this Minecraft version needs.
-    let runtime = mc_launcher_core::runtime::get_version_runtime_information(game, mc_dir)
-        .ok_or_else(|| "Minecraft metadata does not specify a Java runtime for this version.".to_string())?;
-    log(&format!("Setting up Java {}...", runtime.java_major_version));
-    mc_launcher_core::runtime::install_jvm_runtime(&runtime.name, mc_dir, &mc_launcher_core::types::CallbackDict::default())
-        .map_err(|e| format!("Could not install Java {}: {}", runtime.java_major_version, e))?;
-    if mc_launcher_core::runtime::get_executable_path(&runtime.name, mc_dir).is_none() {
-        return Err("Java runtime installation finished, but its executable could not be found.".into());
-    }
-    log(&format!("Java {} is ready.", runtime.java_major_version));
-    Ok(installed.version_id)
+    let java_major = required_java_major(mc_dir, game);
+    log(&format!("Setting up Eclipse Temurin Java {}...", java_major));
+    ensure_temurin_runtime(net, mc_dir, java_major, log)?;
+    log(&format!("Java {} is ready.", java_major));
+    Ok((installed.version_id, java_major))
 }
 
 fn install_mods(net: &Net, cfg: &Config, game_dir: &Path, game: &str, slugs: &[String], log: &dyn Fn(&str), progress: &dyn Fn(f32)) -> Res<Vec<String>> {
@@ -531,11 +636,12 @@ fn write_fps_options(game_dir: &Path, log: &dyn Fn(&str)) -> Res<()> {
     Ok(())
 }
 
-fn add_launcher_profile(_mc_dir: &Path, version_id: &str, game_dir: &Path, ram: u32, log: &dyn Fn(&str)) -> Res<()> {
+fn add_launcher_profile(_mc_dir: &Path, version_id: &str, game_dir: &Path, ram: u32, java_major: u32, log: &dyn Fn(&str)) -> Res<()> {
     // Swift keeps its own profile metadata and never edits or depends on the official launcher's files.
     write_json_atomic(&game_dir.join("swift_profile.json"), &json!({
         "version_id": version_id,
         "ram_gb": ram,
+        "java_major_version": java_major,
     }))?;
     log(&format!("Saved Swift launch profile ({} GB RAM); no official launcher profile is required.", ram));
     Ok(())
@@ -582,10 +688,10 @@ pub fn install(net: &Net, cfg: &Config, opt: &Options, log: &dyn Fn(&str), progr
     // Mods first: if Sodium has no build, nothing else is changed.
     install_mods(net, cfg, &game_dir, &game, &slugs, log, progress)?;
     mods::sync_extras(net, cfg, &game_dir, &game, log);
-    let version_id = install_fabric(net, cfg, mc_dir, &game, log)?;
+    let (version_id, java_major) = install_fabric(net, cfg, mc_dir, &game, log)?;
     progress(0.92);
     write_fps_options(&game_dir, log)?;
-    add_launcher_profile(mc_dir, &version_id, &game_dir, ram, log)?;
+    add_launcher_profile(mc_dir, &version_id, &game_dir, ram, java_major, log)?;
     progress(1.0);
     log("");
     log("Done! Minecraft, Fabric, mods, and the required Java runtime are installed. You can launch from Swift Launcher.");
@@ -596,6 +702,7 @@ pub fn install(net: &Net, cfg: &Config, opt: &Options, log: &dyn Fn(&str), progr
 pub struct Status {
     pub game_version: String,
     pub version_id: String,
+    pub java_major_version: u32,
     pub mod_files: Vec<String>,
 }
 
@@ -606,6 +713,7 @@ pub fn installed_status(mc_dir: &Path) -> Option<Status> {
     Some(Status {
         game_version: v["game_version"].as_str()?.to_string(),
         version_id: profile["version_id"].as_str()?.to_string(),
+        java_major_version: profile["java_major_version"].as_u64()? as u32,
         mod_files: v["files"].as_array()?.iter().filter_map(|x| x.as_str().map(String::from)).collect(),
     })
 }
@@ -623,10 +731,9 @@ pub fn launch_offline(mc_dir: &Path, username: &str) -> Res<()> {
     let launcher = Launcher::new(mc_dir);
     let version = launcher.load_version(&status.version_id)
         .map_err(|e| format!("Could not load the installed Minecraft profile: {}", e))?;
-    let runtime = mc_launcher_core::runtime::get_version_runtime_information(&status.game_version, mc_dir)
-        .ok_or_else(|| "Minecraft metadata does not specify the required Java runtime.".to_string())?;
-    let java = mc_launcher_core::runtime::get_executable_path(&runtime.name, mc_dir)
-        .ok_or("The required Java runtime is missing. Reinstall this Minecraft version from Swift Launcher.")?;
+    let runtime_root = mc_dir.join("runtime").join(format!("temurin-{}", status.java_major_version));
+    let java = find_java_executable(&runtime_root)
+        .ok_or("The required Eclipse Temurin Java runtime is missing. Reinstall this Minecraft version from Swift Launcher.")?;
     let command = launcher.build_launch_command_from_version(
         &version,
         LaunchOptions {
