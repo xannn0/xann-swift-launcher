@@ -348,8 +348,8 @@ impl App {
         }
         if let Some(m) = ctx.input(|i| i.viewport().monitor_size) {
             self.sized = true;
-            let w = (m.x * 0.92).clamp(360.0, 520.0);
-            let h = (m.y * 0.86).clamp(400.0, 720.0);
+            let w = (m.x * 0.92).clamp(360.0, 980.0);
+            let h = (m.y * 0.86).clamp(400.0, 620.0);
             ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(w, h)));
         }
     }
@@ -452,6 +452,82 @@ impl App {
         });
     }
 
+    /// Left navigation used on wide windows.
+    fn sidebar(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(6.0);
+        ui.vertical_centered(|ui| {
+            ui.label(RichText::new("S").size(30.0).strong().color(ACCENT));
+            ui.add_space(14.0);
+            let badge = self.update_available();
+            for (page, name) in [(Page::Home, "PLAY"), (Page::Settings, "SETTINGS")] {
+                let selected = self.page == page;
+                let (rect, resp) = ui.allocate_exact_size(egui::vec2(72.0, 64.0), egui::Sense::click());
+                let p = ui.painter();
+                if selected {
+                    p.rect_filled(rect, 10, Color32::from_rgb(44, 49, 60));
+                } else if resp.hovered() {
+                    p.rect_filled(rect, 10, Color32::from_rgb(34, 38, 46));
+                }
+                let color = if selected { TEXT } else { MUTED };
+                let c = egui::pos2(rect.center().x, rect.top() + 24.0);
+                if page == Page::Home {
+                    p.add(egui::Shape::convex_polygon(
+                        vec![c + egui::vec2(-6.0, -8.0), c + egui::vec2(8.0, 0.0), c + egui::vec2(-6.0, 8.0)],
+                        color,
+                        egui::Stroke::NONE,
+                    ));
+                } else {
+                    p.circle_stroke(c, 8.0, egui::Stroke::new(2.5, color));
+                    p.circle_filled(c, 2.5, color);
+                    if badge {
+                        p.circle_filled(c + egui::vec2(11.0, -9.0), 4.0, ACCENT);
+                    }
+                }
+                p.text(egui::pos2(rect.center().x, rect.bottom() - 14.0), egui::Align2::CENTER_CENTER, name, egui::FontId::proportional(10.5), color);
+                if resp.clicked() {
+                    self.page = page;
+                }
+            }
+        });
+    }
+
+    /// Big picture area on wide windows: what you are about to play, and the one button.
+    fn hero(&mut self, ui: &mut egui::Ui) {
+        let rect = ui.max_rect();
+        let mut mesh = egui::Mesh::default();
+        let (top, bottom) = (Color32::from_rgb(26, 48, 40), Color32::from_rgb(14, 16, 20));
+        let i = mesh.vertices.len() as u32;
+        for (pos, col) in [(rect.left_top(), top), (rect.right_top(), Color32::from_rgb(20, 34, 44)), (rect.right_bottom(), bottom), (rect.left_bottom(), bottom)] {
+            mesh.vertices.push(egui::epaint::Vertex { pos, uv: egui::epaint::WHITE_UV, color: col });
+        }
+        mesh.indices.extend([i, i + 1, i + 2, i, i + 2, i + 3]);
+        ui.painter().add(mesh);
+        // soft blocks for a little depth
+        for (fx, fy, sz, a) in [(0.72, 0.18, 120.0, 0.07), (0.84, 0.34, 70.0, 0.05), (0.58, 0.30, 46.0, 0.05)] {
+            let r = egui::Rect::from_center_size(egui::pos2(rect.left() + rect.width() * fx, rect.top() + rect.height() * fy), egui::vec2(sz, sz));
+            ui.painter().rect_filled(r, 6, ACCENT.linear_multiply(a));
+        }
+
+        egui::Frame::new().inner_margin(egui::Margin::same(22)).show(ui, |ui| {
+            ui.set_min_size(ui.available_size());
+            self.home_top(ui);
+            ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+                ui.scope(|ui| {
+                    ui.set_max_width(340.0);
+                    self.action_bar(ui);
+                });
+                ui.add_space(6.0);
+                let sub = match &self.status {
+                    Some(s) => format!("Installed  -  {} mods  -  Fabric + Sodium", s.mod_files.len()),
+                    None => "Not installed yet  -  Fabric + Sodium".to_string(),
+                };
+                ui.label(RichText::new(sub).size(14.0).color(MUTED));
+                let title = if self.selected.is_empty() { "Swift".to_string() } else { format!("{}-Swift", self.selected) };
+                ui.label(RichText::new(title).size(40.0).strong().color(TEXT));
+            });
+        });
+    }
+
     fn notice_banner(&mut self, ui: &mut egui::Ui) {
         let mut dismiss = false;
         if let Some(n) = &self.notice {
@@ -506,7 +582,11 @@ impl App {
     }
 
     fn home(&mut self, ui: &mut egui::Ui) {
-        let busy = self.busy.is_some();
+        self.home_top(ui);
+        self.home_body(ui);
+    }
+
+    fn home_top(&mut self, ui: &mut egui::Ui) {
         self.notice_banner(ui);
         self.update_banner(ui);
 
@@ -517,7 +597,10 @@ impl App {
                 ui.label(RichText::new(self.mc_dir.display().to_string()).color(MUTED).small());
             });
         }
+    }
 
+    fn home_body(&mut self, ui: &mut egui::Ui) {
+        let busy = self.busy.is_some();
         let mut retry = false;
         card(ui, Some("Setup"), |ui| {
             ui.horizontal_wrapped(|ui| match &self.status {
@@ -801,6 +884,29 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         self.fit_window(&ctx);
 
+        let wide = ui.available_width() >= 720.0;
+        if wide {
+            egui::Panel::left("nav").exact_size(92.0).resizable(false).frame(egui::Frame::new().fill(Color32::from_rgb(17, 19, 24)).inner_margin(egui::Margin::symmetric(10, 12))).show(ui, |ui| self.sidebar(ui));
+            if self.page == Page::Home {
+                egui::Panel::right("side")
+                    .exact_size(340.0)
+                    .resizable(false)
+                    .frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::symmetric(12, 10)).stroke(egui::Stroke::new(1.0, BORDER)))
+                    .show(ui, |ui| {
+                        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| self.home_body(ui));
+                    });
+                egui::CentralPanel::default().frame(egui::Frame::new().fill(BG)).show(ui, |ui| self.hero(ui));
+            } else {
+                egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::symmetric(24, 12))).show(ui, |ui| {
+                    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                        ui.set_max_width(640.0);
+                        self.settings_page(ui);
+                    });
+                });
+            }
+            return;
+        }
+
         let bar_frame = |top: bool| {
             egui::Frame::new().fill(BG).inner_margin(egui::Margin::symmetric(14, 8)).stroke(egui::Stroke::new(if top { 0.0 } else { 1.0 }, BORDER))
         };
@@ -834,7 +940,7 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Swift Launcher")
-            .with_inner_size([500.0, 620.0])
+            .with_inner_size([960.0, 600.0])
             .with_min_inner_size([340.0, 360.0]),
         ..Default::default()
     };
