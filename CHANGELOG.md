@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.3.0
+
+- Launch Minecraft with the Windows `javaw.exe` runtime where available, avoiding the separate Java console window when pressing Play.
+- Added Modrinth project icons to the Mods browser, with a clean fallback when an icon is unavailable.
+- Improved mod installation feedback with named download/dependency stages and an animated in-progress indicator.
+- Added a visible "Starting Minecraft..." state while the game process is being started.
+
+
+
 ## 1.2.1
 
 - Improved the self-updater flow: after **Download Update** finishes and verifies the new executable, the action changes to **Relaunch Launcher** to apply it safely.
