@@ -636,12 +636,11 @@ pub fn launch_offline(mc_dir: &Path, username: &str) -> Res<()> {
             ..Default::default()
         },
     ).map_err(|e| format!("Could not prepare Minecraft launch: {}", e))?;
-    let mut child = std::process::Command::new(&command.executable)
+    std::process::Command::new(&command.executable)
         .args(&command.args)
         .current_dir(&command.working_dir)
         .spawn()
         .map_err(|e| format!("Could not start Java/Minecraft: {}. Check that the installed runtime matches your Windows version.", e))?;
-    child.wait().map_err(|e| format!("Minecraft process ended unexpectedly: {}", e))?;
     Ok(())
 }
 
