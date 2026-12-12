@@ -16,9 +16,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: windows-latest, name: windows-x64, file: swift-launcher.exe }
-          - { os: macos-latest,   name: macos,       file: swift-launcher }
-          - { os: ubuntu-latest,  name: linux-x64,   file: swift-launcher }
+          - { os: windows-latest, name: windows-x64 }
+          - { os: macos-latest,   name: macos }
+          - { os: ubuntu-latest,  name: linux-x64 }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -31,7 +31,9 @@ jobs:
         shell: bash
         run: |
           mkdir dist
-          cp "target/release/${{ matrix.file }}" "dist/swift-launcher-${{ matrix.name }}${{ matrix.os == 'windows-latest' && '.exe' || '' }}"
+          ext="${{ matrix.os == 'windows-latest' && '.exe' || '' }}"
+          cp "target/release/swift-launcher${ext}" "dist/swift-launcher-${{ matrix.name }}${ext}"
+          cp "target/release/swift-launcher-cli${ext}" "dist/swift-launcher-cli-${{ matrix.name }}${ext}"
           cp README.md dist/
       - uses: actions/upload-artifact@v4
         with:
