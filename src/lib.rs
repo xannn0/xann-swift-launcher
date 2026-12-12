@@ -10,6 +10,7 @@
 //! You then pick "Swift" in the normal Minecraft Launcher and press Play, signing in with
 //! your own Microsoft account. Nothing runs in the background while you play.
 
+pub mod mods;
 pub mod settings;
 pub mod update;
 
@@ -341,13 +342,7 @@ fn pick_mod_version(net: &Net, cfg: &Config, project: &str, game: &str) -> Res<O
         Some(b) => serde_json::from_slice::<Value>(&b).map_err(|_| format!("Unreadable reply for mod {}", project))?,
     };
     let arr = list.as_array().cloned().unwrap_or_default();
-    for wanted in ["release", "beta"] {
-        // Modrinth lists newest first.
-        if let Some(v) = arr.iter().find(|v| v["version_type"].as_str() == Some(wanted)) {
-            return Ok(Some(v.clone()));
-        }
-    }
-    Ok(None)
+    Ok(mods::choose_best(&arr, game))
 }
 
 /// Returns the chosen versions (including required dependencies), keyed in order.
@@ -629,6 +624,7 @@ pub fn install(net: &Net, cfg: &Config, opt: &Options, log: &dyn Fn(&str), progr
     progress(0.05);
     // Mods first: if Sodium has no build, nothing else is changed.
     install_mods(net, cfg, &game_dir, &game, &slugs, log, progress)?;
+    mods::sync_extras(net, cfg, &game_dir, &game, log);
     let version_id = install_fabric(net, cfg, mc_dir, &game, log)?;
     progress(0.92);
     write_fps_options(&game_dir, log)?;

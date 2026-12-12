@@ -5,6 +5,7 @@ use eframe::egui::{self, Color32, RichText};
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::thread;
+use swift_core::mods::{self, Extra, ModHit};
 use swift_core::settings::{self, Settings};
 use swift_core::update::{self, Release, Source, Staged};
 use swift_core::*;
@@ -27,6 +28,8 @@ enum Msg {
     Checked(Res<Option<Release>>),
     DownloadProgress(u64, u64),
     Staged(Res<Staged>),
+    ModHits { reset: bool, game: String, result: Res<(Vec<ModHit>, u32)> },
+    ModDone { result: Res<Option<Extra>> },
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -38,6 +41,7 @@ enum Task {
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
     Home,
+    Mods,
     Settings,
 }
 
@@ -91,6 +95,15 @@ struct App {
     last_error: Option<String>,
     status: Option<Status>,
     confirm_remove: bool,
+    // mod browser
+    mod_query: String,
+    mod_hits: Vec<ModHit>,
+    mod_total: u32,
+    mod_game: String,
+    mod_loading: bool,
+    mod_error: Option<String>,
+    mod_busy: Option<String>,
+    extras: Vec<Extra>,
     // updates
     settings: Settings,
     upd: Upd,
@@ -142,6 +155,14 @@ impl App {
             log: Vec::new(),
             last_error: None,
             confirm_remove: false,
+            mod_query: String::new(),
+            mod_hits: Vec::new(),
+            mod_total: 0,
+            mod_game: String::new(),
+            mod_loading: false,
+            mod_error: None,
+            mod_busy: None,
+            extras: Vec::new(),
             can_update: update::self_exe().and_then(|p| update::check_writable(&p)),
             upd: Upd::Idle,
             latest: None,
@@ -153,6 +174,7 @@ impl App {
             rx,
             ctx: cc.egui_ctx.clone(),
         };
+        app.extras = mods::list_extras(&game_dir(&app.mc_dir));
         app.load_versions();
         if app.settings.check_on_startup {
             app.start_check();
@@ -174,6 +196,66 @@ impl App {
         thread::spawn(move || {
             let r = supported_versions(&Net::new(), &Config::from_env());
             let _ = tx.send(Msg::Versions(r));
+            ctx.request_repaint();
+        });
+    }
+
+    /// The Minecraft version mods are matched against: what Swift has installed, else the chosen one.
+    fn target_game(&self) -> String {
+        self.status.as_ref().map(|s| s.game_version.clone()).unwrap_or_else(|| self.selected.clone())
+    }
+
+    fn start_mod_search(&mut self, reset: bool) {
+        let game = self.target_game();
+        if game.is_empty() || self.mod_loading {
+            return;
+        }
+        self.mod_loading = true;
+        self.mod_error = None;
+        let offset = if reset { 0 } else { self.mod_hits.len() as u32 };
+        let query = self.mod_query.clone();
+        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+        thread::spawn(move || {
+            let result = mods::search(&Net::new(), &Config::from_env(), &query, &game, offset);
+            let _ = tx.send(Msg::ModHits { reset, game, result });
+            ctx.request_repaint();
+        });
+    }
+
+    /// Runs the first search when the Mods page is opened, and again if the version changed.
+    fn ensure_mods(&mut self) {
+        let game = self.target_game();
+        if !game.is_empty() && game != self.mod_game && !self.mod_loading {
+            self.start_mod_search(true);
+        }
+    }
+
+    fn start_mod_install(&mut self, hit_slug: String, title: String) {
+        let game = self.target_game();
+        if self.mod_busy.is_some() || game.is_empty() {
+            return;
+        }
+        self.mod_busy = Some(hit_slug.clone());
+        self.mod_error = None;
+        let dir = game_dir(&self.mc_dir);
+        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+        thread::spawn(move || {
+            let result = mods::install_extra(&Net::new(), &Config::from_env(), &dir, &game, &hit_slug, &title, &|_| {}).map(Some);
+            let _ = tx.send(Msg::ModDone { result });
+            ctx.request_repaint();
+        });
+    }
+
+    fn start_mod_remove(&mut self, slug: String) {
+        if self.mod_busy.is_some() {
+            return;
+        }
+        self.mod_busy = Some(slug.clone());
+        let dir = game_dir(&self.mc_dir);
+        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+        thread::spawn(move || {
+            let result = mods::remove_extra(&dir, &slug, &|_| {}).map(|_| None);
+            let _ = tx.send(Msg::ModDone { result });
             ctx.request_repaint();
         });
     }
@@ -300,11 +382,37 @@ impl App {
                 }
                 Msg::Versions(Ok(_)) => self.versions = Versions::Failed("No supported Minecraft versions found.".into()),
                 Msg::Versions(Err(e)) => self.versions = Versions::Failed(e),
+                Msg::ModHits { reset, game, result } => {
+                    self.mod_loading = false;
+                    match result {
+                        Ok((hits, total)) => {
+                            if reset {
+                                self.mod_hits.clear();
+                            }
+                            self.mod_hits.extend(hits);
+                            self.mod_total = total;
+                            self.mod_game = game;
+                        }
+                        Err(e) => {
+                            self.mod_game = game; // do not retry in a loop; the Search button retries
+                            self.mod_error = Some(e);
+                        }
+                    }
+                }
+                Msg::ModDone { result, .. } => {
+                    self.mod_busy = None;
+                    if let Err(e) = result {
+                        self.mod_error = Some(e);
+                    }
+                    self.extras = mods::list_extras(&game_dir(&self.mc_dir));
+                }
                 Msg::Log(l) => self.log.push(l),
                 Msg::Progress(p) => self.progress = p,
                 Msg::Finished { what, result } => {
                     self.busy = None;
                     self.status = installed_status(&self.mc_dir);
+                    self.extras = mods::list_extras(&game_dir(&self.mc_dir));
+                    self.mod_game.clear(); // re-run the mod search for the new version
                     match result {
                         Ok(()) => self.progress = if what == Task::Install { 1.0 } else { 0.0 },
                         Err(e) => {
@@ -429,6 +537,14 @@ fn open_path(path: &PathBuf) {
     let _ = std::process::Command::new(opener).arg(path).spawn();
 }
 
+fn human_count(n: u64) -> String {
+    match n {
+        0..=999 => n.to_string(),
+        1_000..=999_999 => format!("{:.1}K", n as f64 / 1e3),
+        _ => format!("{:.1}M", n as f64 / 1e6),
+    }
+}
+
 fn mb(bytes: u64) -> String {
     format!("{:.1} MB", bytes as f64 / 1_048_576.0)
 }
@@ -445,6 +561,9 @@ impl App {
                 if tab(ui, "Settings", self.page == Page::Settings, badge) {
                     self.page = Page::Settings;
                 }
+                if tab(ui, "Mods", self.page == Page::Mods, false) {
+                    self.page = Page::Mods;
+                }
                 if tab(ui, "Home", self.page == Page::Home, false) {
                     self.page = Page::Home;
                 }
@@ -459,7 +578,7 @@ impl App {
             ui.label(RichText::new("S").size(30.0).strong().color(ACCENT));
             ui.add_space(14.0);
             let badge = self.update_available();
-            for (page, name) in [(Page::Home, "PLAY"), (Page::Settings, "SETTINGS")] {
+            for (page, name) in [(Page::Home, "PLAY"), (Page::Mods, "MODS"), (Page::Settings, "SETTINGS")] {
                 let selected = self.page == page;
                 let (rect, resp) = ui.allocate_exact_size(egui::vec2(72.0, 64.0), egui::Sense::click());
                 let p = ui.painter();
@@ -476,6 +595,10 @@ impl App {
                         color,
                         egui::Stroke::NONE,
                     ));
+                } else if page == Page::Mods {
+                    for (dx, dy) in [(-7.0, -7.0), (1.0, -7.0), (-7.0, 1.0), (1.0, 1.0)] {
+                        p.rect_filled(egui::Rect::from_min_size(c + egui::vec2(dx, dy), egui::vec2(6.0, 6.0)), 1, color);
+                    }
                 } else {
                     p.circle_stroke(c, 8.0, egui::Stroke::new(2.5, color));
                     p.circle_filled(c, 2.5, color);
@@ -726,6 +849,96 @@ impl App {
         }
     }
 
+    fn mods_page(&mut self, ui: &mut egui::Ui) {
+        let game = self.target_game();
+        ui.label(RichText::new("Mods").size(22.0).color(TEXT));
+        if game.is_empty() {
+            ui.label(RichText::new("Waiting for the Minecraft version list...").color(MUTED));
+            return;
+        }
+        ui.label(RichText::new(format!("From Modrinth - Fabric mods for Minecraft {}. The best compatible build is picked for you.", game)).color(MUTED).small());
+        ui.add_space(4.0);
+        let mut search = false;
+        ui.horizontal(|ui| {
+            let w = (ui.available_width() - 90.0).max(120.0);
+            let r = ui.add(egui::TextEdit::singleline(&mut self.mod_query).hint_text("Search mods...").desired_width(w));
+            if (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) || ui.add_enabled(!self.mod_loading, egui::Button::new("Search")).clicked() {
+                search = true;
+            }
+        });
+        if search {
+            self.mod_hits.clear();
+            self.mod_game.clear();
+            self.start_mod_search(true);
+        }
+        if let Some(e) = &self.mod_error {
+            ui.label(RichText::new(e).color(BAD).small());
+        }
+
+        let mut install: Option<(String, String)> = None;
+        let mut remove: Option<String> = None;
+        let busy = self.mod_busy.clone();
+        if !self.extras.is_empty() {
+            card(ui, Some("Your mods"), |ui| {
+                for e in &self.extras {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(&e.title).color(TEXT));
+                        ui.label(RichText::new(&e.version).color(MUTED).small());
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if busy.as_deref() == Some(e.slug.as_str()) {
+                                ui.spinner();
+                            } else if ui.add_enabled(busy.is_none(), egui::Button::new("Remove")).clicked() {
+                                remove = Some(e.slug.clone());
+                            }
+                        });
+                    });
+                }
+            });
+        }
+        let builtin: Vec<&str> = MODS.iter().map(|m| m.0).collect();
+        for h in &self.mod_hits {
+            card(ui, None, |ui| {
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.set_max_width((ui.available_width() - 110.0).max(100.0));
+                        ui.label(RichText::new(&h.title).size(15.0).color(TEXT));
+                        ui.label(RichText::new(format!("by {}  -  {} downloads", h.author, human_count(h.downloads))).color(MUTED).small());
+                        let d: String = h.description.chars().take(150).collect();
+                        ui.label(RichText::new(d).color(Color32::from_rgb(190, 194, 204)).small());
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let mine = self.extras.iter().find(|e| e.slug == h.slug);
+                        if busy.as_deref() == Some(h.slug.as_str()) {
+                            ui.spinner();
+                        } else if builtin.contains(&h.slug.as_str()) {
+                            ui.label(RichText::new("In Swift").color(ACCENT).small());
+                        } else if mine.is_some() {
+                            ui.label(RichText::new("Installed").color(ACCENT).small());
+                        } else if ui.add_enabled(busy.is_none(), egui::Button::new(RichText::new("Install").color(INK)).fill(ACCENT)).clicked() {
+                            install = Some((h.slug.clone(), h.title.clone()));
+                        }
+                    });
+                });
+            });
+        }
+        if self.mod_loading {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(RichText::new("Loading...").color(MUTED));
+            });
+        } else if self.mod_hits.is_empty() && self.mod_error.is_none() && !self.mod_game.is_empty() {
+            ui.label(RichText::new("No mods found for this version.").color(MUTED));
+        } else if (self.mod_hits.len() as u32) < self.mod_total && ui.button("Show more").clicked() {
+            self.start_mod_search(false);
+        }
+        if let Some((slug, title)) = install {
+            self.start_mod_install(slug, title);
+        }
+        if let Some(slug) = remove {
+            self.start_mod_remove(slug);
+        }
+    }
+
     fn settings_page(&mut self, ui: &mut egui::Ui) {
         self.notice_banner(ui);
         self.updates_card(ui);
@@ -883,6 +1096,9 @@ impl eframe::App for App {
         self.drain();
         let ctx = ui.ctx().clone();
         self.fit_window(&ctx);
+        if self.page == Page::Mods {
+            self.ensure_mods();
+        }
 
         let wide = ui.available_width() >= 720.0;
         if wide {
@@ -899,8 +1115,11 @@ impl eframe::App for App {
             } else {
                 egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::symmetric(24, 12))).show(ui, |ui| {
                     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                        ui.set_max_width(640.0);
-                        self.settings_page(ui);
+                        ui.set_max_width(720.0);
+                        match self.page {
+                            Page::Mods => self.mods_page(ui),
+                            _ => self.settings_page(ui),
+                        }
                     });
                 });
             }
@@ -919,6 +1138,7 @@ impl eframe::App for App {
                 ui.add_space(2.0);
                 match self.page {
                     Page::Home => self.home(ui),
+                    Page::Mods => self.mods_page(ui),
                     Page::Settings => self.settings_page(ui),
                 }
                 ui.add_space(6.0);

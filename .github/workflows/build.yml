@@ -12,14 +12,8 @@ permissions:
 
 jobs:
   build:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { os: windows-latest, name: windows-x64 }
-          - { os: macos-latest,   name: macos }
-          - { os: ubuntu-latest,  name: linux-x64 }
-    runs-on: ${{ matrix.os }}
+    # Windows only: that is the only platform Swift Launcher ships for.
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
 
@@ -45,13 +39,12 @@ jobs:
         shell: bash
         run: |
           mkdir dist
-          ext="${{ matrix.os == 'windows-latest' && '.exe' || '' }}"
-          cp "target/release/swift-launcher${ext}" "dist/swift-launcher-${{ matrix.name }}${ext}"
-          cp "target/release/swift-launcher-cli${ext}" "dist/swift-launcher-cli-${{ matrix.name }}${ext}"
+          cp target/release/swift-launcher.exe dist/swift-launcher-windows-x64.exe
+          cp target/release/swift-launcher-cli.exe dist/swift-launcher-cli-windows-x64.exe
           cp README.md dist/
       - uses: actions/upload-artifact@v4
         with:
-          name: swift-launcher-${{ matrix.name }}
+          name: swift-launcher-windows-x64
           path: dist/*
 
   # Only runs for version tags: publishes the Windows x64 build, its checksums and the release notes.
