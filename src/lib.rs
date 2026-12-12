@@ -743,11 +743,29 @@ pub fn launch_offline(mc_dir: &Path, username: &str) -> Res<()> {
             ..Default::default()
         },
     ).map_err(|e| format!("Could not prepare Minecraft launch: {}", e))?;
-    std::process::Command::new(&command.executable)
-        .args(&command.args)
+    // Keep the Java process hidden on Windows, but capture its output so launch failures
+    // can be diagnosed without flashing an empty java.exe console over the launcher.
+    let log_dir = game_dir(mc_dir).join("logs");
+    fs::create_dir_all(&log_dir)
+        .map_err(|e| format!("Could not create Minecraft log folder: {}", e))?;
+    let launch_log = log_dir.join("swift-launcher-launch.log");
+    let log_file = fs::File::create(&launch_log)
+        .map_err(|e| format!("Could not create launch log {}: {}", launch_log.display(), e))?;
+    let stderr_file = log_file.try_clone()
+        .map_err(|e| format!("Could not prepare launch log: {}", e))?;
+    let mut child = std::process::Command::new(&command.executable);
+    child.args(&command.args)
         .current_dir(&command.working_dir)
-        .spawn()
-        .map_err(|e| format!("Could not start Java/Minecraft: {}. Check that the installed runtime matches your Windows version.", e))?;
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::from(log_file))
+        .stderr(std::process::Stdio::from(stderr_file));
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        child.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    child.spawn()
+        .map_err(|e| format!("Could not start Java/Minecraft: {}. See {} for details.", e, launch_log.display()))?;
     Ok(())
 }
 
