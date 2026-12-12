@@ -290,9 +290,8 @@ impl Net {
 
 // ------------------------------------------------------------------ Managed Eclipse Temurin runtimes
 
-fn find_java_executable(root: &Path) -> Option<PathBuf> {
+fn find_java_named(root: &Path, wanted: &str) -> Option<PathBuf> {
     if !root.is_dir() { return None; }
-    let wanted = if cfg!(windows) { "java.exe" } else { "java" };
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
         let entries = fs::read_dir(dir).ok()?;
@@ -306,6 +305,20 @@ fn find_java_executable(root: &Path) -> Option<PathBuf> {
         }
     }
     None
+}
+
+fn find_java_executable(root: &Path) -> Option<PathBuf> {
+    find_java_named(root, if cfg!(windows) { "java.exe" } else { "java" })
+}
+
+// javaw.exe is the Windows GUI-subsystem Java launcher. Using it prevents a console
+// window from appearing when a player presses Play. Fall back to java.exe if unavailable.
+fn find_javaw_executable(root: &Path) -> Option<PathBuf> {
+    if cfg!(windows) {
+        find_java_named(root, "javaw.exe").or_else(|| find_java_executable(root))
+    } else {
+        find_java_executable(root)
+    }
 }
 
 fn required_java_major(mc_dir: &Path, game: &str) -> u32 {
@@ -732,7 +745,7 @@ pub fn launch_offline(mc_dir: &Path, username: &str) -> Res<()> {
     let version = launcher.load_version(&status.version_id)
         .map_err(|e| format!("Could not load the installed Minecraft profile: {}", e))?;
     let runtime_root = mc_dir.join("runtime").join(format!("temurin-{}", status.java_major_version));
-    let java = find_java_executable(&runtime_root)
+    let java = find_javaw_executable(&runtime_root)
         .ok_or("The required Eclipse Temurin Java runtime is missing. Reinstall this Minecraft version from Swift Launcher.")?;
     let command = launcher.build_launch_command_from_version(
         &version,
