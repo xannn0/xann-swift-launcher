@@ -915,7 +915,7 @@ impl App {
                 self.start_install();
             }
             if self.status.is_some() {
-                let launch_label = if self.busy == Some(Task::Launch) { "Starting Minecraft..." } else { "Launch Minecraft" };
+                let launch_label = if self.busy == Some(Task::Launch) { "Starting Minecraft..." } else { "Play" };
                 let launch = egui::Button::new(RichText::new(launch_label).size(14.0).color(INK))
                     .fill(ACCENT)
                     .corner_radius(8)
