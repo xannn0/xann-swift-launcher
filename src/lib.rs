@@ -469,7 +469,7 @@ fn install_fabric(_net: &Net, _cfg: &Config, mc_dir: &Path, game: &str, log: &dy
     log(&format!("Installed vanilla Minecraft and Fabric profile {}", installed.version_id));
 
     // Mojang's runtime manifest tells us which Java component this Minecraft version needs.
-    let runtime = mc_launcher_core::runtime::get_version_runtime_information(&installed.version_id, mc_dir)
+    let runtime = mc_launcher_core::runtime::get_version_runtime_information(game, mc_dir)
         .ok_or_else(|| "Minecraft metadata does not specify a Java runtime for this version.".to_string())?;
     log(&format!("Setting up Java {}...", runtime.java_major_version));
     mc_launcher_core::runtime::install_jvm_runtime(&runtime.name, mc_dir, &mc_launcher_core::types::CallbackDict::default())
@@ -623,7 +623,7 @@ pub fn launch_offline(mc_dir: &Path, username: &str) -> Res<()> {
     let launcher = Launcher::new(mc_dir);
     let version = launcher.load_version(&status.version_id)
         .map_err(|e| format!("Could not load the installed Minecraft profile: {}", e))?;
-    let runtime = mc_launcher_core::runtime::get_version_runtime_information(&status.version_id, mc_dir)
+    let runtime = mc_launcher_core::runtime::get_version_runtime_information(&status.game_version, mc_dir)
         .ok_or_else(|| "Minecraft metadata does not specify the required Java runtime.".to_string())?;
     let java = mc_launcher_core::runtime::get_executable_path(&runtime.name, mc_dir)
         .ok_or("The required Java runtime is missing. Reinstall this Minecraft version from Swift Launcher.")?;
