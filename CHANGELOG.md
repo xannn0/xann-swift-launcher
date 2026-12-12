@@ -1,15 +1,19 @@
 # Changelog
 
-Release notes for each version. When you push a tag like `v1.2.0`, the section titled `## 1.2.0`
-becomes the release notes shown on GitHub and inside Swift Launcher's "What's new".
+Release notes for each version. When a release is published, the matching section becomes the GitHub release notes shown to users.
 
 ## 1.2.0
 
+- Added a standalone Minecraft installation and launch flow; the official Minecraft Launcher is no longer required.
+- Installs the selected Minecraft version, Fabric loader, required libraries/assets, and the matching Java runtime.
+- Added offline/local player-name support for launching the installed game.
+- Keeps the Swift game instance, worlds, settings, and mods in a separate `swift` game folder.
 - Added a Mods browser powered by Modrinth, with Fabric and Minecraft-version compatibility filtering.
 - Automatically selects the newest compatible stable mod build, falling back to beta when no stable build exists.
 - Installs required dependencies and tracks browser-installed mods separately from Swift's built-in performance mods.
 - Re-syncs browser-installed mods when the Minecraft version changes and safely removes unused mod files.
-- Updated the Windows-only release build to match the platform Swift Launcher currently ships for.
+- Windows x64 release builds include both the windowed launcher and CLI executable.
+- Note: offline identities are not Microsoft-authenticated and cannot join servers that require online account authentication. Microsoft and Ely.by login are not included yet.
 
 ## 1.1.0
 
