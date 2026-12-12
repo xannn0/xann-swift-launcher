@@ -744,30 +744,75 @@ impl App {
         if !self.update_available() {
             return;
         }
-        let Some(rel) = &self.latest else { return };
-        let text = if matches!(self.upd, Upd::Ready(_)) {
-            format!("Version {} is ready to install", rel.version)
-        } else {
-            format!("Version {} is available", rel.version)
-        };
-        let mut open = false;
+        let Some(rel) = self.latest.as_ref() else { return };
+        let version = rel.version.clone();
+        let can_download = self.can_update.is_ok()
+            && rel.asset.is_some()
+            && rel.checksums.is_some();
+        let mut download = false;
+        let mut restart = false;
+
         egui::Frame::new()
             .fill(ACCENT.linear_multiply(0.12))
             .stroke(egui::Stroke::new(1.0, ACCENT.linear_multiply(0.6)))
             .corner_radius(10)
-            .inner_margin(10)
+            .inner_margin(12)
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal_wrapped(|ui| {
                     dot(ui, ACCENT, true);
-                    ui.label(RichText::new(text).color(ACCENT));
-                    if ui.button("View update").clicked() {
-                        open = true;
-                    }
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new(format!("New Swift Launcher update — v{}", version))
+                            .strong()
+                            .color(ACCENT));
+                        ui.label(RichText::new("A new version is ready to download.")
+                            .size(12.0)
+                            .color(MUTED));
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        match &self.upd {
+                            Upd::Available => {
+                                let response = ui.add_enabled(
+                                    can_download,
+                                    primary_button("Download now"),
+                                );
+                                download = response.clicked();
+                                if !can_download {
+                                    response.on_disabled_hover_text("This release does not have a verified Windows download, or the launcher cannot update itself.");
+                                }
+                            }
+                            Upd::Downloading { done, total } => {
+                                ui.spinner();
+                                ui.label(format!(
+                                    "Downloading {} / {}",
+                                    if *total > 0 { mb(*done) } else { mb(*done) },
+                                    if *total > 0 { mb(*total) } else { "…".to_string() }
+                                ));
+                            }
+                            Upd::Ready(_) => {
+                                restart = ui.add_enabled(
+                                    self.busy.is_none(),
+                                    primary_button("Restart to update"),
+                                ).clicked();
+                            }
+                            _ => {}
+                        }
+                    });
                 });
+                if let Upd::Downloading { done, total } = &self.upd {
+                    let fraction = if *total > 0 { *done as f32 / *total as f32 } else { 0.0 };
+                    ui.add(egui::ProgressBar::new(fraction).fill(ACCENT).show_percentage());
+                }
+                if let Some(error) = &self.upd_error {
+                    ui.label(RichText::new(error).small().color(BAD));
+                }
             });
-        if open {
-            self.page = Page::Settings;
+
+        if download {
+            self.start_download();
+        }
+        if restart {
+            self.restart_to_update();
         }
     }
 
