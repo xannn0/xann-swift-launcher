@@ -455,27 +455,30 @@ fn download_verified(net: &Net, file: &Value, dir: &Path) -> Res<(String, bool)>
 
 // ------------------------------------------------------------------ install steps
 
-fn install_fabric(net: &Net, cfg: &Config, mc_dir: &Path, game: &str, log: &dyn Fn(&str)) -> Res<String> {
-    let loader = latest_loader(net, cfg)?;
-    let profile = net.json(&format!(
-        "{}/v2/versions/loader/{}/{}/profile/json",
-        cfg.fabric_meta,
-        pct(game),
-        pct(&loader)
-    ))?;
-    let id = profile["id"].as_str().unwrap_or("").to_string();
-    if id.is_empty() || id.contains('/') || id.contains('\\') || id.starts_with('.') {
-        return Err("Fabric returned an invalid profile.".into());
+fn install_fabric(_net: &Net, _cfg: &Config, mc_dir: &Path, game: &str, log: &dyn Fn(&str)) -> Res<String> {
+    use mc_launcher_core::prelude::{InstallRequest, JavaInstallPolicy, Launcher, LoaderSpec, LoaderVersion};
+
+    log(&format!("Installing Minecraft {} and its complete runtime files...", game));
+    let launcher = Launcher::new(mc_dir);
+    let request = InstallRequest {
+        minecraft_version: game.to_string(),
+        loader: Some(LoaderSpec::Fabric { version: LoaderVersion::LatestStable }),
+        java: JavaInstallPolicy::Auto,
+    };
+    let installed = launcher.install(request).map_err(|e| format!("Minecraft/Fabric installation failed: {}", e))?;
+    log(&format!("Installed vanilla Minecraft and Fabric profile {}", installed.version_id));
+
+    // Mojang's runtime manifest tells us which Java component this Minecraft version needs.
+    let runtime = mc_launcher_core::runtime::get_version_runtime_information(&installed.version_id, mc_dir)
+        .map_err(|e| format!("Could not determine the required Java version: {}", e))?;
+    log(&format!("Setting up Java {}...", runtime.java_major_version));
+    mc_launcher_core::runtime::install_jvm_runtime(&runtime.name, mc_dir, &mc_launcher_core::types::CallbackDict::default())
+        .map_err(|e| format!("Could not install Java {}: {}", runtime.java_major_version, e))?;
+    if mc_launcher_core::runtime::get_executable_path(&runtime.name, mc_dir).is_none() {
+        return Err("Java runtime installation finished, but its executable could not be found.".into());
     }
-    let vdir = mc_dir.join("versions").join(&id);
-    fs::create_dir_all(&vdir).map_err(|e| e.to_string())?;
-    write_json_atomic(&vdir.join(format!("{}.json", id)), &profile)?;
-    let jar = vdir.join(format!("{}.jar", id)); // empty placeholder, as the official Fabric installer does
-    if !jar.exists() {
-        fs::File::create(&jar).map_err(|e| e.to_string())?;
-    }
-    log(&format!("Fabric loader {} installed ({})", loader, id));
-    Ok(id)
+    log(&format!("Java {} is ready.", runtime.java_major_version));
+    Ok(installed.version_id)
 }
 
 fn install_mods(net: &Net, cfg: &Config, game_dir: &Path, game: &str, slugs: &[String], log: &dyn Fn(&str), progress: &dyn Fn(f32)) -> Res<Vec<String>> {
@@ -528,54 +531,13 @@ fn write_fps_options(game_dir: &Path, log: &dyn Fn(&str)) -> Res<()> {
     Ok(())
 }
 
-fn add_launcher_profile(mc_dir: &Path, version_id: &str, game_dir: &Path, ram: u32, log: &dyn Fn(&str)) -> Res<()> {
-    let existing: Vec<PathBuf> = ["launcher_profiles.json", "launcher_profiles_microsoft_store.json"]
-        .iter()
-        .map(|n| mc_dir.join(n))
-        .filter(|p| p.is_file())
-        .collect();
-    if existing.is_empty() {
-        return Err(format!(
-            "Open the official Minecraft Launcher once (and sign in), close it, then run Swift Launcher again.\n(Looked in {})",
-            mc_dir.display()
-        ));
-    }
-    let now = iso_now();
-    for path in existing {
-        let bytes = fs::read(&path).map_err(|e| format!("Could not read {}: {}", path.display(), e))?;
-        let mut data: Value = serde_json::from_slice(&bytes)
-            .map_err(|_| format!("Could not read {}. Close the Minecraft Launcher and try again.", path.display()))?;
-        let root = data.as_object_mut().ok_or_else(|| format!("{} has an unexpected format.", path.display()))?;
-
-        // Keep a copy of the launcher's own file from before Swift first touched it.
-        let backup = PathBuf::from(format!("{}{}", path.display(), BACKUP_SUFFIX));
-        if !backup.exists() {
-            fs::write(&backup, &bytes).map_err(|e| format!("Could not write backup {}: {}", backup.display(), e))?;
-        }
-
-        let profiles = root.entry("profiles").or_insert_with(|| Value::Object(Map::new()));
-        let profiles = profiles.as_object_mut().ok_or_else(|| format!("{} has an unexpected format.", path.display()))?;
-        let created = profiles
-            .get(PROFILE_KEY)
-            .and_then(|p| p["created"].as_str())
-            .map(String::from)
-            .unwrap_or_else(|| now.clone());
-        profiles.insert(
-            PROFILE_KEY.into(),
-            json!({
-                "name": PROFILE_NAME,
-                "type": "custom",
-                "created": created,
-                "lastUsed": now, // newest lastUsed makes it the selected profile
-                "icon": "Furnace",
-                "lastVersionId": version_id,
-                "gameDir": game_dir.to_string_lossy(),
-                "javaArgs": java_args(ram),
-            }),
-        );
-        write_json_atomic(&path, &data)?;
-    }
-    log(&format!("Added the \"{}\" profile to the Minecraft Launcher ({} GB RAM)", PROFILE_NAME, ram));
+fn add_launcher_profile(_mc_dir: &Path, version_id: &str, game_dir: &Path, ram: u32, log: &dyn Fn(&str)) -> Res<()> {
+    // Swift keeps its own profile metadata and never edits or depends on the official launcher's files.
+    write_json_atomic(&game_dir.join("swift_profile.json"), &json!({
+        "version_id": version_id,
+        "ram_gb": ram,
+    }))?;
+    log(&format!("Saved Swift launch profile ({} GB RAM); no official launcher profile is required.", ram));
     Ok(())
 }
 
@@ -596,12 +558,7 @@ impl Options {
 
 pub fn install(net: &Net, cfg: &Config, opt: &Options, log: &dyn Fn(&str), progress: &dyn Fn(f32)) -> Res<()> {
     let mc_dir = opt.mc_dir.as_path();
-    if !mc_dir.is_dir() {
-        return Err(format!(
-            "Minecraft folder not found at {}.\nInstall the official Minecraft Launcher, open it once, then run Swift Launcher again.",
-            mc_dir.display()
-        ));
-    }
+    fs::create_dir_all(mc_dir).map_err(|e| format!("Could not create Minecraft folder {}: {}", mc_dir.display(), e))?;
     let game = match &opt.version {
         Some(v) => {
             if !valid_game_version(v) {
@@ -631,22 +588,61 @@ pub fn install(net: &Net, cfg: &Config, opt: &Options, log: &dyn Fn(&str), progr
     add_launcher_profile(mc_dir, &version_id, &game_dir, ram, log)?;
     progress(1.0);
     log("");
-    log(&format!("Done! Open the Minecraft Launcher, pick \"{}\" next to the Play button, and press Play.", PROFILE_NAME));
+    log("Done! Minecraft, Fabric, mods, and the required Java runtime are installed. You can launch from Swift Launcher.");
     Ok(())
 }
 
 /// What is currently installed, read from Swift's own manifest.
 pub struct Status {
     pub game_version: String,
+    pub version_id: String,
     pub mod_files: Vec<String>,
 }
 
 pub fn installed_status(mc_dir: &Path) -> Option<Status> {
-    let v: Value = serde_json::from_slice(&fs::read(mc_dir.join(GAME_DIR_NAME).join(MANIFEST_NAME)).ok()?).ok()?;
+    let root = game_dir(mc_dir);
+    let v: Value = serde_json::from_slice(&fs::read(root.join(MANIFEST_NAME)).ok()?).ok()?;
+    let profile: Value = serde_json::from_slice(&fs::read(root.join("swift_profile.json")).ok()?).ok()?;
     Some(Status {
         game_version: v["game_version"].as_str()?.to_string(),
+        version_id: profile["version_id"].as_str()?.to_string(),
         mod_files: v["files"].as_array()?.iter().filter_map(|x| x.as_str().map(String::from)).collect(),
     })
+}
+
+/// Launch the installed Fabric profile using a local offline player identity.
+pub fn launch_offline(mc_dir: &Path, username: &str) -> Res<()> {
+    use mc_launcher_core::prelude::{Account, LaunchOptions, Launcher};
+
+    let valid = (3..=16).contains(&username.len())
+        && username.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+    if !valid {
+        return Err("Offline username must be 3-16 characters and use only letters, numbers, or underscores.".into());
+    }
+    let status = installed_status(mc_dir).ok_or("Install a Minecraft version before launching.")?;
+    let launcher = Launcher::new(mc_dir);
+    let version = launcher.load_version(&status.version_id)
+        .map_err(|e| format!("Could not load the installed Minecraft profile: {}", e))?;
+    let runtime = mc_launcher_core::runtime::get_version_runtime_information(&status.version_id, mc_dir)
+        .map_err(|e| format!("Could not read the required Java runtime: {}", e))?;
+    let java = mc_launcher_core::runtime::get_executable_path(&runtime.name, mc_dir)
+        .ok_or("The required Java runtime is missing. Reinstall this Minecraft version from Swift Launcher.")?;
+    let command = launcher.build_launch_command_from_version(
+        &version,
+        LaunchOptions {
+            account: Account::offline(username),
+            java_executable: Some(java),
+            game_directory: Some(game_dir(mc_dir)),
+            ..Default::default()
+        },
+    ).map_err(|e| format!("Could not prepare Minecraft launch: {}", e))?;
+    let mut child = std::process::Command::new(&command.executable)
+        .args(&command.args)
+        .current_dir(&command.working_dir)
+        .spawn()
+        .map_err(|e| format!("Could not start Java/Minecraft: {}. Check that the installed runtime matches your Windows version.", e))?;
+    child.wait().map_err(|e| format!("Minecraft process ended unexpectedly: {}", e))?;
+    Ok(())
 }
 
 pub fn game_dir(mc_dir: &Path) -> PathBuf {
