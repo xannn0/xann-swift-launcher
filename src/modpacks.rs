@@ -213,6 +213,46 @@ pub fn install(net: &Net, cfg: &Config, mc_dir: &Path, slug: &str, title: &str, 
     Ok(installed)
 }
 
+/// Launches an installed modpack with an isolated game directory and local offline identity.
+pub fn launch_offline(mc_dir: &Path, pack: &InstalledModpack, username: &str) -> Res<std::process::Child> {
+    use mc_launcher_core::prelude::{Account, LaunchOptions, Launcher};
+    let valid = (3..=16).contains(&username.len())
+        && username.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+    if !valid { return Err("Offline username must be 3-16 characters and use only letters, numbers, or underscores.".into()); }
+    let instance = mc_dir.join("instances").join(format!("{}-{}", pack.slug, pack.minecraft_version.replace('.', "-")));
+    let launcher = Launcher::new(mc_dir);
+    let version = launcher.load_version(&pack.version_id)
+        .map_err(|e| format!("Could not load modpack profile: {}", e))?;
+    let runtime_root = mc_dir.join("runtime").join(format!("temurin-{}", pack.java_major));
+    let java = find_javaw_executable(&runtime_root)
+        .ok_or("The required Java runtime for this modpack is missing. Reinstall the modpack.")?;
+    let command = launcher.build_launch_command_from_version(
+        &version,
+        LaunchOptions {
+            account: Account::offline(username),
+            java_executable: Some(java),
+            game_directory: Some(instance.clone()),
+            ..Default::default()
+        },
+    ).map_err(|e| format!("Could not prepare modpack launch: {}", e))?;
+    let logs = instance.join("logs");
+    fs::create_dir_all(&logs).map_err(|e| format!("Could not create modpack log folder: {}", e))?;
+    let log_file = fs::File::create(logs.join("swift-launcher-launch.log"))
+        .map_err(|e| format!("Could not create modpack launch log: {}", e))?;
+    let stderr = log_file.try_clone().map_err(|e| e.to_string())?;
+    let mut child = std::process::Command::new(&command.executable);
+    child.args(&command.args).current_dir(&command.working_dir)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::from(log_file))
+        .stderr(std::process::Stdio::from(stderr));
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        child.creation_flags(0x0800_0000);
+    }
+    child.spawn().map_err(|e| format!("Could not start modpack: {}", e))
+}
+
 pub fn list_installed(mc_dir: &Path) -> Vec<InstalledModpack> {
     let root = mc_dir.join("instances");
     let mut found = Vec::new();
