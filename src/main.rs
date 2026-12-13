@@ -37,6 +37,7 @@ enum Msg {
     ModIcon { slug: String, bytes: Option<Vec<u8>> },
     ResourceHits { reset: bool, game: String, result: Res<(Vec<resource_packs::ResourcePack>, u32)> },
     ResourceDone { result: Res<Option<resource_packs::InstalledPack>> },
+    ResourceActivity(String),
     ModpackHits { reset: bool, game: String, result: Res<(Vec<modpacks::ModpackHit>, u32)> },
     ModpackDone { result: Res<modpacks::InstalledModpack> },
     ModpackActivity(String),
@@ -134,6 +135,7 @@ struct App {
     resource_loading: bool,
     resource_error: Option<String>,
     resource_busy: Option<String>,
+    resource_activity: Option<String>,
     resource_installed: Vec<resource_packs::InstalledPack>,
     modpack_query: String,
     modpack_hits: Vec<modpacks::ModpackHit>,
@@ -218,6 +220,7 @@ impl App {
             resource_loading: false,
             resource_error: None,
             resource_busy: None,
+            resource_activity: None,
             resource_installed: Vec::new(),
             modpack_query: String::new(),
             modpack_hits: Vec::new(),
@@ -555,8 +558,10 @@ impl App {
                         Err(e) => { self.resource_game = game; self.resource_error = Some(e); }
                     }
                 }
+                Msg::ResourceActivity(message) => self.resource_activity = Some(message),
                 Msg::ResourceDone { result } => {
                     self.resource_busy = None;
+                    self.resource_activity = None;
                     if let Err(e) = result { self.resource_error = Some(e); }
                     self.resource_installed = resource_packs::list_installed(&game_dir(&self.mc_dir));
                 }
@@ -770,6 +775,13 @@ fn project_icon(ui: &mut egui::Ui, icon: Option<&egui::TextureHandle>, title: &s
         let letter = title.chars().next().unwrap_or('?').to_string();
         ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, letter, egui::FontId::proportional(size * 0.42), TEXT);
     }
+}
+
+/// Extracts a percentage reported by a streaming download callback.
+fn activity_fraction(message: &str) -> Option<f32> {
+    let (_, value) = message.rsplit_once(": ")?;
+    let pct = value.strip_suffix('%')?.parse::<f32>().ok()?;
+    Some((pct / 100.0).clamp(0.0, 1.0))
 }
 
 /// Reads the "... 11 / 40" at the end of a modpack download message.
@@ -1271,7 +1283,9 @@ impl App {
                 ui.spinner();
                 ui.label(RichText::new(self.mod_activity.as_deref().unwrap_or("Downloading mod and required dependencies...")).color(ACCENT).small());
             });
-            ui.add(egui::ProgressBar::new(0.42).animate(true).fill(ACCENT).text("Working..."));
+            if let Some(fraction) = activity_fraction(self.mod_activity.as_deref().unwrap_or("")) {
+                ui.add(egui::ProgressBar::new(fraction).fill(ACCENT).show_percentage());
+            }
         }
         if !self.extras.is_empty() {
             card(ui, Some("Your mods"), |ui| {
@@ -1511,9 +1525,12 @@ impl App {
         self.resource_busy = Some(slug.clone());
         self.resource_error = None;
         let dir = game_dir(&self.mc_dir);
+        self.resource_activity = Some(format!("Preparing {}...", title));
         let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
         thread::spawn(move || {
-            let result = resource_packs::install(&Net::new(), &Config::from_env(), &dir, &game, &slug, &title).map(Some);
+            let (progress_tx, progress_ctx) = (tx.clone(), ctx.clone());
+            let log = move |message: &str| { let _ = progress_tx.send(Msg::ResourceActivity(message.to_string())); progress_ctx.request_repaint(); };
+            let result = resource_packs::install(&Net::new(), &Config::from_env(), &dir, &game, &slug, &title, &log).map(Some);
             let _ = tx.send(Msg::ResourceDone { result });
             ctx.request_repaint();
         });
@@ -1554,6 +1571,10 @@ impl App {
         if search { self.resource_hits.clear(); self.resource_game.clear(); self.start_resource_search(true); }
         if self.resource_game != game && !self.resource_loading { self.start_resource_search(true); }
         if let Some(error) = &self.resource_error { ui.label(RichText::new(error).color(BAD).small()); }
+        if self.resource_busy.is_some() {
+            ui.label(RichText::new(self.resource_activity.as_deref().unwrap_or("Downloading resource pack...")).color(ACCENT).small());
+            if let Some(fraction) = activity_fraction(self.resource_activity.as_deref().unwrap_or("")) { ui.add(egui::ProgressBar::new(fraction).fill(ACCENT).show_percentage()); }
+        }
         if !self.resource_installed.is_empty() {
             let mut remove = None;
             card(ui, Some("Installed resource packs"), |ui| {
