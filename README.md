@@ -1,0 +1,58 @@
+# Swift Launcher
+
+A standalone Windows launcher for installing and starting a Swift Minecraft profile. Written in Rust.
+
+The window app installs the selected Minecraft version, Fabric, the required Java runtime, and compatible performance mods into a separate `swift` game folder. It can then start the installed game directly with an offline/local player profile; the official Minecraft Launcher is not required.
+
+## Programs
+
+- `swift-launcher` - the window app (double-click it)
+- `swift-launcher-cli` - text mode, for scripts (`--yes`, `--list`, `--uninstall`)
+
+## Install and play
+
+1. Open Swift Launcher.
+2. Select a Minecraft version from the supported-version list.
+3. Choose the RAM allocation and performance mods.
+4. Click **Install** and wait for Minecraft, Fabric, Java, and the mods to finish installing.
+5. Enter an offline player name and click **Launch Minecraft**.
+
+Swift stores the game instance, worlds, settings, and mods in the separate `.minecraft/swift` folder. Installing or updating the launcher does not remove that folder.
+
+### Offline account limitations
+
+The current Stage 1 account mode creates a local offline player identity. It is useful for local single-player testing, but it is not a Microsoft-authenticated Minecraft account. Online-mode servers and other services that require official account authentication will reject offline identities. Microsoft and Ely.by authentication are planned separately and are not included in this build.
+
+## Supported versions and mods
+
+Swift lists stable Minecraft versions that have a compatible Fabric Sodium build. It installs Fabric and the selected compatible performance mods from Modrinth. Required dependencies are resolved automatically where available. Downloads with missing or mismatched published checksums are refused.
+
+## Build from source
+
+1. Install Rust from https://rustup.rs
+2. Run `cargo build --release`.
+3. Run `target/release/swift-launcher.exe` on Windows.
+
+The GitHub Actions workflow currently packages Windows x64 executables.
+
+## Text-mode options
+
+    swift-launcher-cli --list            show supported Minecraft versions
+    swift-launcher-cli --yes             install newest supported version, defaults
+    swift-launcher-cli -v 1.21.4 -r 4    pick version and RAM (GB)
+
+## Safety and data
+
+- Swift uses a separate `swift` game directory and keeps your existing worlds/settings outside it.
+- The current installer does not require an existing official-launcher profile.
+- The **Remove Swift** action removes Swift-managed mod files and its install manifest; it is intended to preserve your worlds and settings in the `swift` folder.
+- The updater downloads releases from this repository and verifies SHA-256 checksums before replacing the running executable.
+- Updates need the launcher to be in a folder you can write to (not `Program Files`).
+
+## Publishing a new version (maintainers)
+
+1. Update `version` in `Cargo.toml` and add a matching section to `CHANGELOG.md`.
+2. Commit and push to `main`.
+3. In GitHub Actions, run **Build Swift Launcher** with `publish_release` enabled and `release_tag` matching the Cargo version (for example, `v1.2.0`).
+
+The workflow tests and builds Windows x64, then publishes both executables and `SHA256SUMS.txt` with the matching changelog section. Installed launchers can then check GitHub Releases for updates.
