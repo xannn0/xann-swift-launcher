@@ -1287,8 +1287,8 @@ impl App {
         if self.resource_game != game && !self.resource_loading { self.start_resource_search(true); }
         if let Some(error) = &self.resource_error { ui.label(RichText::new(error).color(BAD).small()); }
         if !self.resource_installed.is_empty() {
+            let mut remove = None;
             card(ui, Some("Installed resource packs"), |ui| {
-                let mut remove = None;
                 for pack in &self.resource_installed {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(&pack.title).color(TEXT));
@@ -1298,8 +1298,8 @@ impl App {
                         });
                     });
                 }
-                if let Some(slug) = remove { self.start_resource_remove(slug); }
             });
+            if let Some(slug) = remove { self.start_resource_remove(slug); }
         }
         let mut install = None;
         for pack in &self.resource_hits {
