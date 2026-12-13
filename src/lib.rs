@@ -582,7 +582,7 @@ fn safe_jar_name(name: &str) -> Res<String> {
 }
 
 /// Downloads a file, verifies its SHA-512, and stores it. Returns (name, freshly_downloaded).
-fn download_verified(net: &Net, file: &Value, dir: &Path) -> Res<(String, bool)> {
+fn download_verified(net: &Net, file: &Value, dir: &Path, log: &dyn Fn(&str)) -> Res<(String, bool)> {
     let name = safe_jar_name(file["filename"].as_str().unwrap_or(""))?;
     let expected = file["hashes"]["sha512"]
         .as_str()
@@ -593,7 +593,10 @@ fn download_verified(net: &Net, file: &Value, dir: &Path) -> Res<(String, bool)>
         return Ok((name, false));
     }
     let url = file["url"].as_str().ok_or_else(|| format!("No download URL for {}", name))?;
-    let data = net.get(url)?.ok_or_else(|| format!("{} was not found on the server.", name))?;
+    let data = net.get_with_progress(url, &|done, total| {
+        if total > 0 { log(&format!("Downloading {}: {}%", name, (done.saturating_mul(100) / total).min(100))); }
+        else { log(&format!("Downloading {}: {} received", name, done)); }
+    })?.ok_or_else(|| format!("{} was not found on the server.", name))?;
     if sha512_hex(&data) != expected {
         return Err(format!("Checksum mismatch for {} - download was corrupted or tampered with.", name));
     }
