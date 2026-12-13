@@ -189,11 +189,7 @@ mod tests {
                 } else {
                     ("404 Not Found", Vec::new())
                 };
-                let head = format!("HTTP/1.1 {}\r
-Content-Length: {}\r
-Connection: close\r
-\r
-", status, reply.len());
+                let head = format!("HTTP/1.1 {}\\r\\nContent-Length: {}\\r\\nConnection: close\\r\\n\\r\\n", status, reply.len());
                 stream.write_all(head.as_bytes()).unwrap();
                 stream.write_all(&reply).unwrap();
             }
