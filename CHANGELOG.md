@@ -4,6 +4,7 @@
 
 - Rebuilt the home screen and sidebar: artwork, current profile, profile cards and Explore Content.
 - Added a Profiles page. Each installed Minecraft version and modpack keeps its own worlds, and you can switch between them.
+- Simple animations: smooth hover and press effects, a sliding sidebar and tab highlight, and pages and results that fade in.
 
 ## 1.6.0
 

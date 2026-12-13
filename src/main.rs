@@ -1711,6 +1711,8 @@ impl eframe::App for App {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(BG).inner_margin(margin))
             .show(ui, |ui| {
+                // Each page fades in when it is opened.
+                ui.multiply_opacity(design::appear(ui.ctx(), "page", self.page as u8));
                 if home {
                     self.design_home(ui, k);
                     return;

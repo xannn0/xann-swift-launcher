@@ -208,16 +208,48 @@ impl Canvas {
     }
 }
 
-/// A clickable area with a painted background that brightens on hover.
+/// Seconds a hover, highlight or page change takes to settle.
+const HOVER: f32 = 0.15;
+const SLIDE: f32 = 0.22;
+
+/// 0 → 1 (easing out) each time `key` changes, so new content can fade in.
+pub(super) fn appear(ctx: &egui::Context, name: &str, key: impl std::hash::Hash + std::fmt::Debug) -> f32 {
+    let now = ctx.input(|i| i.time);
+    let key = egui::Id::unique(key);
+    let start = ctx.data_mut(|d| {
+        let seen = d.get_temp_mut_or(egui::Id::unique(("appear", name)), (key, now));
+        if seen.0 != key {
+            *seen = (key, now);
+        }
+        seen.1
+    });
+    let t = ((now - start) as f32 / SLIDE).clamp(0.0, 1.0);
+    if t < 1.0 {
+        ctx.request_repaint();
+    }
+    1.0 - (1.0 - t).powi(3)
+}
+
+/// A clickable area whose background fades brighter on hover and dips when pressed.
 fn hit(ui: &egui::Ui, c: &Canvas, id: impl std::hash::Hash + std::fmt::Debug, r: Rect, radius: f32, fill: Color32) -> egui::Response {
     let response = ui.interact(r, ui.scope_id().with(id), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let t = ui.ctx().animate_bool_with_time(response.id, response.hovered() && ui.is_enabled(), HOVER);
+    let painted = if response.is_pointer_button_down_on() { r.shrink(2.0 * c.k) } else { r };
     if fill != Color32::TRANSPARENT {
-        let shade = if response.hovered() && ui.is_enabled() { fill.gamma_multiply(1.18) } else { fill };
-        c.fill(r, radius, shade);
-    } else if response.hovered() {
-        c.fill(r, radius, Color32::from_white_alpha(10));
+        c.fill(painted, radius, fill.lerp_to_gamma(fill.gamma_multiply(1.18), t));
+    } else if t > 0.0 {
+        c.fill(painted, radius, Color32::from_white_alpha((10.0 * t) as u8));
     }
     response
+}
+
+/// A coloured edge that fades in while the pointer is over a card.
+fn hover_edge(ui: &egui::Ui, c: &Canvas, id: impl std::hash::Hash + std::fmt::Debug, r: Rect, radius: f32) {
+    let over = ui.rect_contains_pointer(r);
+    let t = ui.ctx().animate_bool_with_time(ui.scope_id().with(("edge", egui::Id::unique(id))), over, HOVER);
+    if t > 0.0 {
+        c.outline(r, radius, LILAC.gamma_multiply(0.7 * t));
+    }
 }
 
 /// One card in Explore Content, from search results or the installed list.
@@ -254,6 +286,17 @@ impl App {
         c.text(96.0, 73.0, "Launcher", 22.0, Weight::Semi, TEXT);
 
         let update = self.update_available();
+        let target = match self.page {
+            Page::Home => 165.0,
+            Page::Profiles => 240.0,
+            Page::Mods => 310.0,
+            Page::Settings => 427.0,
+            Page::About => 489.0,
+        };
+        let at = ui.ctx().animate_value_with_time(egui::Id::unique("nav-highlight"), target, SLIDE);
+        let highlight = rgb(48, 41, 82);
+        c.fill(c.rect(15.0, at - 34.0, 40.0, 68.0), 14.0, PURPLE);
+        c.fill(c.rect(20.0, at - 34.0, 181.0, 68.0), 12.0, highlight);
         for (page, name, icon, y) in [
             (Page::Home, "Home", Icon::Home, 165.0),
             (Page::Profiles, "Profiles", Icon::Layers, 240.0),
@@ -263,11 +306,7 @@ impl App {
         ] {
             let selected = self.page == page;
             let r = c.rect(15.0, y - 34.0, 186.0, 68.0);
-            let back = if selected { rgb(48, 41, 82) } else { rgb(27, 25, 40) };
-            if selected {
-                c.fill(c.rect(15.0, y - 34.0, 40.0, 68.0), 14.0, PURPLE);
-                c.fill(c.rect(20.0, y - 34.0, 181.0, 68.0), 12.0, back);
-            }
+            let back = if selected { highlight } else { rgb(27, 25, 40) };
             if hit(ui, &c, ("nav", name), r, 12.0, Color32::TRANSPARENT).clicked() {
                 self.page = page;
             }
@@ -285,7 +324,8 @@ impl App {
     pub(super) fn design_home(&mut self, ui: &mut egui::Ui, k: f32) {
         let full = ui.max_rect();
         // The design's x = SIDEBAR is this panel's left edge.
-        let c = Canvas { origin: full.min - vec2(SIDEBAR * k, 0.0), k, p: ui.painter().clone() };
+        let rise = 14.0 * (1.0 - appear(ui.ctx(), "rise", self.page as u8));
+        let c = Canvas { origin: full.min - vec2(SIDEBAR * k, -rise * k), k, p: ui.painter().clone() };
         let w = SIDEBAR + full.width() / k;
         let h = full.height() / k;
         self.load_home_content();
@@ -361,6 +401,11 @@ impl App {
         let enabled = self.busy.is_none() && (running || playable || ready);
         let color = if running { rgb(214, 70, 100) } else if enabled { PURPLE } else { rgb(70, 56, 128) };
         let play = c.rect(265.0, 226.0, 426.0, 75.0);
+        let glow = ui.ctx().animate_bool_with_time(egui::Id::unique("play-glow"), enabled && ui.rect_contains_pointer(play), SLIDE);
+        for ring in 1..=3 {
+            let spread = ring as f32 * 4.0 * glow;
+            c.fill(play.expand(spread * c.k), 16.0 + spread, color.gamma_multiply(0.14 * glow));
+        }
         let clicked = hit(ui, c, "play", play, 16.0, color).clicked();
         let text_width = c.width(&label, 31.0, Weight::Bold);
         let gap = if icon.is_some() { 46.0 } else { 0.0 };
@@ -394,7 +439,7 @@ impl App {
         });
         if self.busy == Some(Task::Install) {
             c.fill(c.rect(265.0, 386.0, 426.0, 6.0), 3.0, CHIP);
-            c.fill(c.rect(265.0, 386.0, 426.0 * self.progress.clamp(0.0, 1.0), 6.0), 3.0, LILAC);
+            c.fill(c.rect(265.0, 386.0, 426.0 * ui.ctx().animate_value_with_time(egui::Id::unique("home-progress"), self.progress.clamp(0.0, 1.0), SLIDE), 6.0), 3.0, LILAC);
         } else if let Some((text, color)) = message {
             c.para(265.0, 384.0, &text, 15.0, Weight::Regular, color, 640.0, 1);
         }
@@ -456,6 +501,7 @@ impl App {
                         go = Some(Page::Profiles);
                     }
                     c.outline(r, 14.0, EDGE);
+                    hover_edge(ui, c, "new-profile", r, 14.0);
                     c.text(x + 30.0, 499.0, "+", 36.0, Weight::Regular, LILAC);
                     c.text(x + 108.0, 487.0, "New profile", 18.0, Weight::Semi, TEXT);
                     c.text(x + 108.0, 512.0, "Add a version or a modpack", 15.0, Weight::Regular, SOFT);
@@ -464,6 +510,7 @@ impl App {
             };
             let clicked = hit(ui, c, ("profile", key), r, 14.0, CARD).clicked();
             c.outline(r, 14.0, if *selected { rgb(112, 104, 150) } else { EDGE });
+            hover_edge(ui, c, key, r, 14.0);
             let tile = c.rect(x + 18.0, 463.0, 72.0, 72.0);
             c.fill(tile, 12.0, CHIP);
             match pack.as_ref().and_then(|slug| self.mod_icons.get(slug)) {
@@ -612,17 +659,28 @@ impl App {
         c.icon(Icon::Check, w - 171.0, 621.0, 22.0, TEXT, installed_color);
         c.text(w - 146.0, 621.0, "Installed", 18.0, Weight::Semi, TEXT);
 
-        // Tabs.
-        for (value, name, icon, x, width) in [
+        // Tabs, with a highlight that slides to the chosen one.
+        let tabs = [
             (DownloadTab::Mods, "Mods", Icon::Puzzle, 268.0, 150.0),
             (DownloadTab::ResourcePacks, "Resource Packs", Icon::Cube, 436.0, 202.0),
             (DownloadTab::Shaders, "Shaders", Icon::Sun, 656.0, 149.0),
             (DownloadTab::DataPacks, "Data Packs", Icon::File, 823.0, 170.0),
             (DownloadTab::Modpacks, "Modpacks", Icon::Cube, 1011.0, 166.0),
-        ] {
-            let selected = tab == value;
-            let fill = if selected { PURPLE } else { CARD };
-            if hit(ui, c, ("tab", name), c.rect(x, 661.0, width, 46.0), 12.0, fill).clicked() {
+        ];
+        for (_, name, _, x, width) in tabs {
+            let id = ui.scope_id().with(("tab", name));
+            let hovered = ui.ctx().read_response(id).is_some_and(|r| r.hovered());
+            let t = ui.ctx().animate_bool_with_time(id.with("back"), hovered, HOVER);
+            c.fill(c.rect(x, 661.0, width, 46.0), 12.0, CARD.lerp_to_gamma(CARD.gamma_multiply(1.18), t));
+        }
+        if let Some((_, _, _, x, width)) = tabs.into_iter().find(|t| t.0 == tab) {
+            let x = ui.ctx().animate_value_with_time(egui::Id::unique("tab-x"), x, SLIDE);
+            let width = ui.ctx().animate_value_with_time(egui::Id::unique("tab-width"), width, SLIDE);
+            c.fill(c.rect(x, 661.0, width, 46.0), 12.0, PURPLE);
+        }
+        for (value, name, icon, x, width) in tabs {
+            let fill = if tab == value { PURPLE } else { CARD };
+            if hit(ui, c, ("tab", name), c.rect(x, 661.0, width, 46.0), 12.0, Color32::TRANSPARENT).clicked() {
                 self.download_tab = value;
             }
             let left = x + (width - c.width(name, 17.0, Weight::Semi) - 34.0) / 2.0;
@@ -670,14 +728,21 @@ impl App {
         let cw = (w - 36.0 - 19.0 - 265.0 - 54.0) / 4.0;
         let pack_active = self.active_pack().is_some();
         let mut install = None;
+        let shown: Vec<&str> = items.iter().take(4).map(|item| item.slug.as_str()).collect();
+        let fade = appear(ui.ctx(), "results", (tab as u8, only, shown));
+        let mut faded = c.clone();
+        faded.p.multiply_opacity(fade);
+        faded.origin.y += 12.0 * (1.0 - fade) * c.k;
+        let c = &faded;
         for (i, item) in items.iter().take(4).enumerate() {
             let x = 265.0 + i as f32 * (cw + 18.0);
             let r = c.rect(x, 727.0, cw, 156.0);
             c.fill(r, 14.0, CARD);
             c.outline(r, 14.0, EDGE);
+            hover_edge(ui, c, ("result", i), r, 14.0);
             let tile = c.rect(x + 17.0, 747.0, 66.0, 66.0);
             match self.mod_icons.get(&item.slug) {
-                Some(t) => egui::Image::new((t.id(), tile.size())).corner_radius(10.0 * c.k).paint_at(ui, tile),
+                Some(t) => egui::Image::new((t.id(), tile.size())).corner_radius(10.0 * c.k).tint(Color32::WHITE.gamma_multiply(fade)).paint_at(ui, tile),
                 None => {
                     c.fill(tile, 10.0, CHIP);
                     let initial: String = item.title.chars().take(1).collect();
