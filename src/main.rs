@@ -426,6 +426,7 @@ impl App {
             return;
         }
         self.upd = Upd::Checking;
+        self.latest = None;
         self.upd_error = None;
         let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
         thread::spawn(move || {
