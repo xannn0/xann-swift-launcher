@@ -229,7 +229,7 @@ pub fn install(net: &Net, cfg: &Config, mc_dir: &Path, slug: &str, title: &str, 
 }
 
 /// Launches an installed modpack with an isolated game directory and local offline identity.
-pub fn launch_offline(mc_dir: &Path, pack: &InstalledModpack, username: &str) -> Res<std::process::Child> {
+pub fn launch_offline(mc_dir: &Path, pack: &InstalledModpack, username: &str, ram: u32) -> Res<std::process::Child> {
     use mc_launcher_core::prelude::{Account, LaunchOptions, Launcher};
     let valid = (3..=16).contains(&username.len())
         && username.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
@@ -250,7 +250,7 @@ pub fn launch_offline(mc_dir: &Path, pack: &InstalledModpack, username: &str) ->
             ..Default::default()
         },
     ).map_err(|e| format!("Could not prepare modpack launch: {}", e))?;
-    add_java_args(&mut command.args, recommended_ram_gb(total_ram_gb()));
+    add_java_args(&mut command.args, ram.clamp(2, 8));
     let logs = instance.join("logs");
     fs::create_dir_all(&logs).map_err(|e| format!("Could not create modpack log folder: {}", e))?;
     let log_file = fs::File::create(logs.join("swift-launcher-launch.log"))
