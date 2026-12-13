@@ -982,13 +982,6 @@ impl App {
         self.notice_banner(ui);
         self.update_banner(ui);
 
-        card(ui, Some("Microsoft account"), |ui| {
-            ui.label(RichText::new("Open Microsoft's official sign-in website in your browser.").color(MUTED).small());
-            if ui.add(primary_button("Continue with Microsoft")).clicked() {
-                ui.ctx().open_url(egui::OpenUrl::new_tab("https://login.live.com/"));
-            }
-            ui.label(RichText::new("Browser sign-in is not linked to Swift yet. You can sign in on Microsoft's website, but this launcher cannot detect the account or use it for Minecraft until account authentication is configured.").color(MUTED).small());
-        });
 
         if !self.launcher_found() {
             card(ui, None, |ui| {
@@ -1000,6 +993,13 @@ impl App {
     }
 
     fn home_body(&mut self, ui: &mut egui::Ui) {
+        card(ui, Some("Microsoft account"), |ui| {
+            ui.label(RichText::new("Sign in through Microsoft's official website.").color(MUTED).small());
+            if ui.add(primary_button("Continue with Microsoft")).clicked() {
+                ui.ctx().open_url(egui::OpenUrl::new_tab("https://login.live.com/"));
+            }
+            ui.label(RichText::new("Account linking is not available yet; this button only opens the official sign-in page.").color(MUTED).small());
+        });
         let busy = self.busy.is_some();
         let mut retry = false;
         card(ui, Some("Setup"), |ui| {
