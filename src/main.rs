@@ -103,6 +103,7 @@ struct App {
     versions: Versions,
     selected: String,
     offline_username: String,
+    profiles_open: bool,
     ram: u32,
     recommended_ram: u32,
     mods: Vec<ModChoice>,
@@ -190,6 +191,7 @@ impl App {
             versions: Versions::Loading,
             selected: String::new(),
             offline_username: settings.player_name.clone(),
+            profiles_open: false,
             ram: settings.ram_gb.unwrap_or(recommended_ram),
             recommended_ram,
             mods: MODS.iter().map(|m| ModChoice { slug: m.0, label: m.1, about: m.2, on: true }).collect(),
@@ -812,6 +814,7 @@ impl App {
             ui.label(RichText::new("Swift").size(22.0).color(ACCENT));
             ui.label(RichText::new("Launcher").size(22.0).color(TEXT));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("Profiles").clicked() { self.profiles_open = true; }
                 let badge = self.update_available();
                 if tab(ui, "Settings", self.page == Page::Settings, badge) {
                     self.page = Page::Settings;
@@ -872,6 +875,8 @@ impl App {
     /// Big picture area on wide windows: what you are about to play, and the one button.
     fn hero(&mut self, ui: &mut egui::Ui) {
         let rect = ui.max_rect();
+        let profile_rect = egui::Rect::from_min_size(egui::pos2(rect.right() - 132.0, rect.top() + 18.0), egui::vec2(112.0, 34.0));
+        if ui.put(profile_rect, egui::Button::new("Profiles").corner_radius(8)).clicked() { self.profiles_open = true; }
         let mut mesh = egui::Mesh::default();
         let (top, bottom) = (Color32::from_rgb(26, 48, 40), Color32::from_rgb(14, 16, 20));
         let i = mesh.vertices.len() as u32;
@@ -1802,6 +1807,7 @@ impl eframe::App for App {
                     });
                 });
             }
+            self.profiles_window(&ctx);
             return;
         }
 
@@ -1823,6 +1829,34 @@ impl eframe::App for App {
                 ui.add_space(6.0);
             });
         });
+        self.profiles_window(&ctx);
+    }
+
+    fn profiles_window(&mut self, ctx: &egui::Context) {
+        if !self.profiles_open { return; }
+        egui::Window::new("Profiles")
+            .open(&mut self.profiles_open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(360.0)
+            .show(ctx, |ui| {
+                ui.label(RichText::new("Choose how to sign in to Swift Launcher.").color(MUTED));
+                ui.add_space(8.0);
+                ui.add_enabled(false, egui::Button::new("Continue with Microsoft").fill(ACCENT));
+                ui.label(RichText::new("Microsoft sign-in needs Swift Launcher’s registered application ID before it can be enabled.").color(WARN).small());
+                ui.add_space(8.0);
+                ui.add_enabled(false, egui::Button::new("Sign in with Ely.by"));
+                ui.label(RichText::new("Ely.by sign-in also needs its own OAuth application registration.").color(MUTED).small());
+                ui.separator();
+                ui.label(RichText::new("Offline profile").strong().color(TEXT));
+                ui.label(RichText::new("Works without an online account.").color(MUTED).small());
+                ui.text_edit_singleline(&mut self.offline_username);
+                if ui.button("Save offline profile").clicked() {
+                    self.remember_choices();
+                    self.notice = Some(Notice { good: true, text: format!("Offline profile saved as {}.", self.offline_username) });
+                    self.profiles_open = false;
+                }
+            });
     }
 }
 
