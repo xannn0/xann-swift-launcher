@@ -113,6 +113,7 @@ struct App {
     status: Option<Status>,
     confirm_remove: bool,
     confirm_stop: bool,
+    confirm_pack_remove: Option<String>,
     // mod browser
     mod_query: String,
     mod_hits: Vec<ModHit>,
@@ -197,6 +198,7 @@ impl App {
             last_error: None,
             confirm_remove: false,
             confirm_stop: false,
+            confirm_pack_remove: None,
             mod_query: String::new(),
             mod_hits: Vec::new(),
             mod_total: 0,
@@ -643,6 +645,7 @@ impl App {
         }
         if exited {
             self.game_process = None;
+            self.confirm_stop = false;
             self.ctx.request_repaint();
         } else if self.game_process.is_some() {
             // Keep checking the child even when the launcher is otherwise idle.
@@ -1404,8 +1407,20 @@ impl App {
                             if ui.add_enabled(self.busy.is_none() && self.game_process.is_none(), egui::Button::new("Play").fill(ACCENT).corner_radius(8)).clicked() {
                                 launch = Some(pack.clone());
                             }
-                            if ui.add_enabled(self.modpack_busy.is_none() && self.game_process.is_none(), egui::Button::new("Remove")).clicked() {
-                                remove = Some(pack.clone());
+                            let key = format!("{}-{}", pack.slug, pack.minecraft_version);
+                            let asking = self.confirm_pack_remove.as_ref() == Some(&key);
+                            let label = if asking { "Delete pack and its worlds" } else { "Remove" };
+                            let idle = self.busy.is_none() && self.modpack_busy.is_none() && self.game_process.is_none();
+                            if ui.add_enabled(idle, egui::Button::new(RichText::new(label).color(if asking { BAD } else { TEXT }))).clicked() {
+                                if asking {
+                                    self.confirm_pack_remove = None;
+                                    remove = Some(pack.clone());
+                                } else {
+                                    self.confirm_pack_remove = Some(key);
+                                }
+                            }
+                            if asking && ui.button("Cancel").clicked() {
+                                self.confirm_pack_remove = None;
                             }
                         });
                     });
