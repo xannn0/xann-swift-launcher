@@ -5,10 +5,12 @@
 //! 3. Downloads a lean set of performance mods from Modrinth into a separate "swift"
 //!    game folder, verifying each file's SHA-512 before it is kept.
 //! 4. Writes FPS-friendly video settings (first install only).
-//! 5. Adds a "Swift" profile with tuned Java arguments to the official launcher.
+//! 5. Adds a "Swift" profile with tuned Java arguments.
+//! 6. Can launch the installed profile directly with a verified Microsoft account,
+//!    or use an offline username for local testing.
 //!
-//! You then pick "Swift" in the normal Minecraft Launcher and press Play, signing in with
-//! your own Microsoft account. Nothing runs in the background while you play.
+//! Microsoft sign-in runs in the system browser; the Minecraft access token is kept
+//! in memory for the current Swift Launcher session only.
 
 pub mod auth;
 pub mod mods;
