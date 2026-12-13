@@ -241,7 +241,7 @@ pub fn launch_offline(mc_dir: &Path, pack: &InstalledModpack, username: &str) ->
     let runtime_root = mc_dir.join("runtime").join(format!("temurin-{}", pack.java_major));
     let java = find_javaw_executable(&runtime_root)
         .ok_or("The required Java runtime for this modpack is missing. Reinstall the modpack.")?;
-    let command = launcher.build_launch_command_from_version(
+    let mut command = launcher.build_launch_command_from_version(
         &version,
         LaunchOptions {
             account: Account::offline(username),
@@ -250,6 +250,7 @@ pub fn launch_offline(mc_dir: &Path, pack: &InstalledModpack, username: &str) ->
             ..Default::default()
         },
     ).map_err(|e| format!("Could not prepare modpack launch: {}", e))?;
+    add_java_args(&mut command.args, recommended_ram_gb(total_ram_gb()));
     let logs = instance.join("logs");
     fs::create_dir_all(&logs).map_err(|e| format!("Could not create modpack log folder: {}", e))?;
     let log_file = fs::File::create(logs.join("swift-launcher-launch.log"))

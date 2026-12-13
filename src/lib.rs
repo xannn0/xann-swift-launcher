@@ -237,6 +237,21 @@ fn java_args(ram: u32) -> String {
     )
 }
 
+/// Puts Swift's memory and GC flags ahead of the profile's own JVM arguments and main class.
+pub(crate) fn add_java_args(args: &mut Vec<String>, ram: u32) {
+    args.splice(0..0, java_args(ram).split_whitespace().map(String::from));
+}
+
+/// The memory chosen at install time, or the recommended amount if none was saved.
+fn saved_ram_gb(game_dir: &Path) -> u32 {
+    fs::read(game_dir.join("swift_profile.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        .and_then(|v| v["ram_gb"].as_u64())
+        .map(|r| r.clamp(2, 8) as u32)
+        .unwrap_or_else(|| recommended_ram_gb(total_ram_gb()))
+}
+
 fn write_json_atomic(path: &Path, data: &Value) -> Res<()> {
     let tmp = PathBuf::from(format!("{}.tmp", path.display()));
     let text = serde_json::to_string_pretty(data).map_err(|e| e.to_string())?;
@@ -749,7 +764,7 @@ pub fn launch_offline(mc_dir: &Path, username: &str) -> Res<std::process::Child>
     let runtime_root = mc_dir.join("runtime").join(format!("temurin-{}", status.java_major_version));
     let java = find_javaw_executable(&runtime_root)
         .ok_or("The required Eclipse Temurin Java runtime is missing. Reinstall this Minecraft version from Swift Launcher.")?;
-    let command = launcher.build_launch_command_from_version(
+    let mut command = launcher.build_launch_command_from_version(
         &version,
         LaunchOptions {
             account: Account::offline(username),
@@ -758,6 +773,7 @@ pub fn launch_offline(mc_dir: &Path, username: &str) -> Res<std::process::Child>
             ..Default::default()
         },
     ).map_err(|e| format!("Could not prepare Minecraft launch: {}", e))?;
+    add_java_args(&mut command.args, saved_ram_gb(&game_dir(mc_dir)));
     // Keep the Java process hidden on Windows, but capture its output so launch failures
     // can be diagnosed without flashing an empty java.exe console over the launcher.
     let log_dir = game_dir(mc_dir).join("logs");
@@ -868,5 +884,28 @@ mod tests {
         assert_eq!(recommended_ram_gb(32.0), 4);
         assert_eq!(recommended_ram_gb(8.0), 3);
         assert_eq!(recommended_ram_gb(4.0), 2);
+    }
+}
+
+#[cfg(test)]
+mod memory_tests {
+    use super::*;
+
+    #[test]
+    fn memory_flags_go_before_existing_arguments() {
+        let mut args = vec![String::from("-cp"), String::from("game.jar")];
+        add_java_args(&mut args, 6);
+        assert_eq!(args[0], "-Xmx6G");
+        assert_eq!(args[1], "-Xms6G");
+        assert_eq!(&args[args.len() - 2..], ["-cp", "game.jar"]);
+    }
+
+    #[test]
+    fn saved_memory_is_read_and_clamped() {
+        let dir = std::env::temp_dir().join(format!("swift-ram-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("swift_profile.json"), r#"{"ram_gb": 64}"#).unwrap();
+        assert_eq!(saved_ram_gb(&dir), 8);
+        fs::remove_dir_all(dir).ok();
     }
 }
