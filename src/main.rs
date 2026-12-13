@@ -12,15 +12,15 @@ use swift_core::settings::{self, Settings};
 use swift_core::update::{self, Release, Source, Staged};
 use swift_core::*;
 
-const ACCENT: Color32 = Color32::from_rgb(112, 72, 255);
-const WARN: Color32 = Color32::from_rgb(237, 169, 61);
-const BAD: Color32 = Color32::from_rgb(235, 87, 87);
-const MUTED: Color32 = Color32::from_rgb(166, 160, 194);
-const TEXT: Color32 = Color32::from_rgb(244, 241, 255);
-const BG: Color32 = Color32::from_rgb(13, 11, 25);
-const SURFACE: Color32 = Color32::from_rgb(29, 25, 48);
-const BORDER: Color32 = Color32::from_rgb(57, 48, 87);
-const INK: Color32 = Color32::from_rgb(10, 20, 14);
+const ACCENT: Color32 = Color32::from_rgb(125, 82, 255);
+const WARN: Color32 = Color32::from_rgb(245, 190, 96);
+const BAD: Color32 = Color32::from_rgb(242, 96, 124);
+const MUTED: Color32 = Color32::from_rgb(169, 160, 198);
+const TEXT: Color32 = Color32::from_rgb(247, 244, 255);
+const BG: Color32 = Color32::from_rgb(13, 10, 26);
+const SURFACE: Color32 = Color32::from_rgb(28, 22, 48);
+const BORDER: Color32 = Color32::from_rgb(69, 54, 105);
+const INK: Color32 = Color32::from_rgb(20, 13, 39);
 
 enum Msg {
     Versions(Res<Vec<String>>),
@@ -59,7 +59,7 @@ enum Page {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum DownloadTab { Mods, ResourcePacks, Modpacks }
+enum DownloadTab { Mods, ResourcePacks, Shaders, DataPacks, Modpacks }
 
 enum Versions {
     Loading,
@@ -118,6 +118,7 @@ struct App {
     confirm_pack_remove: Option<String>,
     // mod browser
     mod_query: String,
+    show_installed_only: bool,
     mod_hits: Vec<ModHit>,
     mod_total: u32,
     mod_game: String,
@@ -204,6 +205,7 @@ impl App {
             confirm_stop: false,
             confirm_pack_remove: None,
             mod_query: String::new(),
+            show_installed_only: false,
             mod_hits: Vec::new(),
             mod_total: 0,
             mod_game: String::new(),
@@ -689,20 +691,20 @@ impl App {
 
 fn setup_style(ctx: &egui::Context) {
     let mut v = egui::Visuals::dark();
-    v.panel_fill = Color32::from_rgb(12, 17, 24);
-    v.window_fill = Color32::from_rgb(12, 17, 24);
-    v.extreme_bg_color = Color32::from_rgb(7, 11, 17);
-    v.faint_bg_color = Color32::from_rgb(25, 37, 47);
-    v.selection.bg_fill = ACCENT.linear_multiply(0.42);
+    v.panel_fill = Color32::from_rgb(13, 10, 26);
+    v.window_fill = Color32::from_rgb(20, 15, 35);
+    v.extreme_bg_color = Color32::from_rgb(8, 6, 18);
+    v.faint_bg_color = Color32::from_rgb(34, 26, 58);
+    v.selection.bg_fill = ACCENT.linear_multiply(0.38);
     v.hyperlink_color = ACCENT;
-    v.widgets.noninteractive.bg_fill = Color32::from_rgb(17, 25, 33);
-    v.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, Color32::from_rgb(38, 53, 59));
-    v.widgets.inactive.bg_fill = Color32::from_rgb(25, 37, 46);
+    v.widgets.noninteractive.bg_fill = Color32::from_rgb(22, 17, 39);
+    v.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, Color32::from_rgb(60, 47, 91));
+    v.widgets.inactive.bg_fill = Color32::from_rgb(34, 26, 57);
     v.widgets.inactive.fg_stroke = egui::Stroke::new(1.0, TEXT);
-    v.widgets.hovered.bg_fill = Color32::from_rgb(34, 62, 58);
+    v.widgets.hovered.bg_fill = Color32::from_rgb(54, 39, 91);
     v.widgets.hovered.fg_stroke = egui::Stroke::new(1.0, Color32::WHITE);
     v.widgets.active.bg_fill = ACCENT;
-    v.widgets.active.fg_stroke = egui::Stroke::new(1.0, INK);
+    v.widgets.active.fg_stroke = egui::Stroke::new(1.0, TEXT);
     v.widgets.inactive.corner_radius = 12.into();
     v.widgets.hovered.corner_radius = 12.into();
     v.widgets.active.corner_radius = 12.into();
@@ -742,7 +744,7 @@ fn dot(ui: &mut egui::Ui, color: Color32, filled: bool) {
 }
 
 fn tab(ui: &mut egui::Ui, text: &str, selected: bool, badge: bool) -> bool {
-    let fill = if selected { Color32::from_rgb(44, 49, 60) } else { Color32::TRANSPARENT };
+    let fill = if selected { Color32::from_rgb(48, 36, 91) } else { Color32::TRANSPARENT };
     let color = if selected { TEXT } else { MUTED };
     let resp = ui.add(egui::Button::new(RichText::new(text).color(color)).fill(fill).stroke(egui::Stroke::NONE).corner_radius(8));
     if badge {
@@ -752,7 +754,7 @@ fn tab(ui: &mut egui::Ui, text: &str, selected: bool, badge: bool) -> bool {
 }
 
 fn primary_button(text: &str) -> egui::Button<'static> {
-    egui::Button::new(RichText::new(text.to_string()).size(15.0).color(INK)).fill(ACCENT).corner_radius(8)
+    egui::Button::new(RichText::new(text.to_string()).size(15.0).strong().color(TEXT)).fill(ACCENT).corner_radius(8)
 }
 
 fn open_path(path: &PathBuf) {
@@ -811,19 +813,15 @@ fn mb(bytes: u64) -> String {
 impl App {
     fn header(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Swift").size(22.0).color(ACCENT));
-            ui.label(RichText::new("Launcher").size(22.0).color(TEXT));
+            ui.label(RichText::new("ϟ").size(28.0).strong().color(ACCENT));
+            ui.vertical(|ui| {
+                ui.label(RichText::new("Swift Launcher").size(20.0).strong().color(TEXT));
+                ui.label(RichText::new("MINECRAFT PERFORMANCE CLIENT").size(9.0).color(MUTED));
+            });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Profiles").clicked() { self.profiles_open = true; }
-                let badge = self.update_available();
-                if tab(ui, "Settings", self.page == Page::Settings, badge) {
-                    self.page = Page::Settings;
-                }
-                if tab(ui, "Downloads", self.page == Page::Mods, false) {
-                    self.page = Page::Mods;
-                }
-                if tab(ui, "Home", self.page == Page::Home, false) {
-                    self.page = Page::Home;
+                let account = if self.offline_username.trim().is_empty() { "Account" } else { self.offline_username.trim() };
+                if ui.button(RichText::new(format!("◉  {}  ▾", account)).color(TEXT)).clicked() {
+                    self.profiles_open = true;
                 }
             });
         });
@@ -859,8 +857,6 @@ impl App {
 
     fn hero(&mut self, ui: &mut egui::Ui) {
         let rect = ui.max_rect();
-        let profile_rect = egui::Rect::from_min_size(egui::pos2(rect.right() - 132.0, rect.top() + 18.0), egui::vec2(112.0, 34.0));
-        if ui.put(profile_rect, egui::Button::new("Profiles").corner_radius(8)).clicked() { self.profiles_open = true; }
         let mut mesh = egui::Mesh::default();
         let (top, bottom) = (Color32::from_rgb(35, 25, 72), Color32::from_rgb(13, 11, 25));
         let i = mesh.vertices.len() as u32;
@@ -1052,39 +1048,55 @@ impl App {
                 if ui.small_button(RichText::new("Manage profiles →").color(ACCENT)).clicked() { self.profiles_open = true; }
             });
         });
-        ui.add_space(7.0);
-        egui::Grid::new("swift_profile_cards").num_columns(2).spacing([10.0, 8.0]).show(ui, |ui| {
+        ui.add_space(8.0);
+        let installed_packs = self.modpack_installed.clone();
+        egui::Grid::new("swift_profile_cards").num_columns(2).spacing([12.0, 10.0]).show(ui, |ui| {
+            let mut columns = 0usize;
             card(ui, None, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("▧").size(25.0).color(ACCENT));
+                    ui.label(RichText::new("ϟ").size(27.0).strong().color(ACCENT));
                     ui.vertical(|ui| {
                         ui.label(RichText::new("Swift Fabric Profile").strong().color(TEXT));
                         let detail = self.status.as_ref().map(|s| format!("Minecraft {} · Fabric", s.game_version)).unwrap_or_else(|| "Not installed".into());
                         ui.label(RichText::new(detail).small().color(MUTED));
                     });
                 });
+                ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    if ui.small_button("Explore").clicked() { self.page = Page::Mods; }
+                    if ui.small_button("Explore").clicked() { self.page = Page::Mods; self.download_tab = DownloadTab::Mods; }
                     if ui.small_button("Settings").clicked() { self.page = Page::Settings; }
                 });
             });
-            card(ui, None, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("▦").size(25.0).color(ACCENT));
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new("Modpacks").strong().color(TEXT));
-                        ui.label(RichText::new(format!("{} installed", self.modpack_installed.len())).small().color(MUTED));
+            columns += 1;
+            for pack in &installed_packs {
+                card(ui, None, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("▦").size(26.0).color(ACCENT));
+                        ui.vertical(|ui| {
+                            ui.label(RichText::new(&pack.title).strong().color(TEXT));
+                            ui.label(RichText::new(format!("Minecraft {} · {}", pack.minecraft_version, pack.loader)).small().color(MUTED));
+                        });
+                    });
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        if ui.small_button("Explore").clicked() { self.page = Page::Mods; self.download_tab = DownloadTab::Modpacks; }
+                        if ui.small_button("Settings").clicked() { self.page = Page::Settings; }
                     });
                 });
-                ui.horizontal(|ui| {
-                    if ui.small_button("Explore").clicked() { self.page = Page::Mods; }
-                    if ui.small_button("Manage").clicked() { self.page = Page::Mods; }
+                columns += 1;
+                if columns % 2 == 0 { ui.end_row(); }
+            }
+            if installed_packs.is_empty() {
+                card(ui, None, |ui| {
+                    ui.label(RichText::new("No additional profiles yet").strong().color(TEXT));
+                    ui.label(RichText::new("Explore Modrinth modpacks to add another profile.").small().color(MUTED));
+                    if ui.small_button("Explore Modpacks").clicked() { self.page = Page::Mods; self.download_tab = DownloadTab::Modpacks; }
                 });
-            });
-            ui.end_row();
+                columns += 1;
+            }
+            if columns % 2 != 0 { ui.end_row(); }
         });
-        if self.status.is_none() { ui.add_space(8.0); self.home_body(ui); }
-        else { ui.add_space(12.0); self.mods_page(ui); }
+        if self.status.is_none() { ui.add_space(10.0); self.home_body(ui); }
     }
 
     fn home_top(&mut self, ui: &mut egui::Ui) {
@@ -1256,29 +1268,35 @@ impl App {
         ui.label(RichText::new("Discover mods, resource packs, and complete modpacks for your selected game version.").color(MUTED).small());
         ui.add_space(10.0);
         ui.horizontal_wrapped(|ui| {
-            if tab(ui, "Mods", self.download_tab == DownloadTab::Mods, !self.extras.is_empty()) { self.download_tab = DownloadTab::Mods; }
+            if tab(ui, "Mods", self.download_tab == DownloadTab::Mods, !self.extras.is_empty()) { self.download_tab = DownloadTab::Mods; self.show_installed_only = false; }
             if tab(ui, "Resource Packs", self.download_tab == DownloadTab::ResourcePacks, !self.resource_installed.is_empty()) { self.download_tab = DownloadTab::ResourcePacks; }
+            if tab(ui, "Shaders", self.download_tab == DownloadTab::Shaders, false) { self.download_tab = DownloadTab::Shaders; }
+            if tab(ui, "Data Packs", self.download_tab == DownloadTab::DataPacks, false) { self.download_tab = DownloadTab::DataPacks; }
             if tab(ui, "Modpacks", self.download_tab == DownloadTab::Modpacks, !self.modpack_installed.is_empty()) { self.download_tab = DownloadTab::Modpacks; }
         });
-        ui.add_space(6.0);
+        ui.add_space(8.0);
         ui.separator();
         if self.download_tab == DownloadTab::ResourcePacks { self.resource_packs_page(ui); return; }
         if self.download_tab == DownloadTab::Modpacks { self.modpacks_page(ui); return; }
+        if self.download_tab == DownloadTab::Shaders { self.category_coming_soon(ui, "Shaders", "Shader-pack browsing and installation will be added in a later update."); return; }
+        if self.download_tab == DownloadTab::DataPacks { self.category_coming_soon(ui, "Data Packs", "Data packs are installed per world. World selection and safe per-world management are not available yet."); return; }
         self.ensure_mod_icons();
         let game = self.target_game();
         if game.is_empty() {
             ui.label(RichText::new("Waiting for the Minecraft version list...").color(MUTED));
             return;
         }
-        ui.label(RichText::new(format!("From Modrinth - Fabric mods for Minecraft {}. The best compatible build is picked for you.", game)).color(MUTED).small());
-        ui.add_space(4.0);
+        ui.label(RichText::new(format!("Browse compatible Fabric mods for Minecraft {}.", game)).color(MUTED).small());
+        ui.add_space(8.0);
         let mut search = false;
-        ui.horizontal(|ui| {
-            let w = (ui.available_width() - 90.0).max(120.0);
-            let r = ui.add(egui::TextEdit::singleline(&mut self.mod_query).hint_text("Search mods...").desired_width(w));
-            if (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) || ui.add_enabled(!self.mod_loading, egui::Button::new("Search")).clicked() {
-                search = true;
-            }
+        ui.horizontal_wrapped(|ui| {
+            let w = (ui.available_width() - 280.0).max(120.0);
+            let r = ui.add(egui::TextEdit::singleline(&mut self.mod_query).hint_text("Search Modrinth mods...").desired_width(w));
+            if (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) { search = true; }
+            ui.add_enabled(false, egui::Button::new(RichText::new("Fabric  ▾").color(TEXT)).fill(SURFACE).stroke(egui::Stroke::new(1.0, BORDER)));
+            ui.add_enabled(false, egui::Button::new(RichText::new("Modrinth  ▾").color(TEXT)).fill(SURFACE).stroke(egui::Stroke::new(1.0, BORDER)));
+            if tab(ui, "Installed", self.show_installed_only, !self.extras.is_empty()) { self.show_installed_only = !self.show_installed_only; }
+            if ui.add_enabled(!self.mod_loading, primary_button("Search")).clicked() { search = true; }
         });
         if search {
             self.mod_hits.clear();
@@ -1320,7 +1338,7 @@ impl App {
             });
         }
         let builtin: Vec<&str> = MODS.iter().map(|m| m.0).collect();
-        for h in &self.mod_hits {
+        for h in self.mod_hits.iter().filter(|_| !self.show_installed_only) {
             let icon = self.mod_icons.get(&h.slug);
             card(ui, None, |ui| {
                 ui.horizontal(|ui| {
@@ -1340,7 +1358,7 @@ impl App {
                             ui.label(RichText::new("In Swift").color(ACCENT).small());
                         } else if mine.is_some() {
                             ui.label(RichText::new("Installed").color(ACCENT).small());
-                        } else if ui.add_enabled(busy.is_none(), egui::Button::new(RichText::new("Install").color(INK)).fill(ACCENT)).clicked() {
+                        } else if ui.add_enabled(busy.is_none(), egui::Button::new(RichText::new("Install").strong().color(TEXT)).fill(ACCENT)).clicked() {
                             install = Some((h.slug.clone(), h.title.clone()));
                         }
                     });
@@ -1363,6 +1381,14 @@ impl App {
         if let Some(slug) = remove {
             self.start_mod_remove(slug);
         }
+    }
+
+    fn category_coming_soon(&self, ui: &mut egui::Ui, title: &str, message: &str) {
+        ui.add_space(8.0);
+        ui.label(RichText::new(title).size(24.0).strong().color(TEXT));
+        card(ui, Some("Coming soon"), |ui| {
+            ui.label(RichText::new(message).color(MUTED));
+        });
     }
 
     fn start_modpack_search(&mut self, reset: bool) {
@@ -1822,17 +1848,14 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         self.fit_window(&ctx);
         if self.page == Page::Mods { self.ensure_mods(); }
-        let wide = ui.available_width() >= 720.0;
-        if wide {
-            egui::Panel::left("nav").exact_size(205.0).resizable(false)
-                .frame(egui::Frame::new().fill(Color32::from_rgb(17, 14, 31)).inner_margin(egui::Margin::symmetric(14, 14)))
-                .show(ui, |ui| self.sidebar(ui));
-            egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::symmetric(22, 16))).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button(RichText::new(format!("◉  {}", self.offline_username)).color(TEXT)).clicked() { self.profiles_open = true; }
-                    });
-                });
+        let bar_frame = egui::Frame::new()
+            .fill(BG)
+            .inner_margin(egui::Margin::symmetric(22, 10))
+            .stroke(egui::Stroke::new(1.0, BORDER));
+        egui::Panel::top("header").frame(bar_frame).show(ui, |ui| self.header(ui));
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::symmetric(22, 12)))
+            .show(ui, |ui| {
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                     ui.set_max_width(ui.available_width().min(1250.0));
                     match self.page {
@@ -1842,21 +1865,6 @@ impl eframe::App for App {
                     }
                 });
             });
-            self.profiles_window(&ctx);
-            return;
-        }
-        let bar_frame = |top: bool| egui::Frame::new().fill(BG).inner_margin(egui::Margin::symmetric(14, 8))
-            .stroke(egui::Stroke::new(if top { 0.0 } else { 1.0 }, BORDER));
-        egui::Panel::top("header").frame(bar_frame(true)).show(ui, |ui| self.header(ui));
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::symmetric(14, 6))).show(ui, |ui| {
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                match self.page {
-                    Page::Home => self.home(ui),
-                    Page::Mods => self.mods_page(ui),
-                    Page::Settings => self.settings_page(ui),
-                }
-            });
-        });
         self.profiles_window(&ctx);
     }
 
