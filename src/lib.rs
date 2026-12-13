@@ -732,7 +732,7 @@ pub fn installed_status(mc_dir: &Path) -> Option<Status> {
 }
 
 /// Launch the installed Fabric profile using a local offline player identity.
-pub fn launch_offline(mc_dir: &Path, username: &str) -> Res<()> {
+pub fn launch_offline(mc_dir: &Path, username: &str) -> Res<std::process::Child> {
     use mc_launcher_core::prelude::{Account, LaunchOptions, Launcher};
 
     let valid = (3..=16).contains(&username.len())
@@ -778,8 +778,7 @@ pub fn launch_offline(mc_dir: &Path, username: &str) -> Res<()> {
         child.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
     child.spawn()
-        .map_err(|e| format!("Could not start Java/Minecraft: {}. See {} for details.", e, launch_log.display()))?;
-    Ok(())
+        .map_err(|e| format!("Could not start Java/Minecraft: {}. See {} for details.", e, launch_log.display()))
 }
 
 pub fn game_dir(mc_dir: &Path) -> PathBuf {
