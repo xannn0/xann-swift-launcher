@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::thread;
+use swift_core::auth::{self, MicrosoftAccount};
 use swift_core::mods::{self, Extra, ModHit};
 use swift_core::settings::{self, Settings};
 use swift_core::update::{self, Release, Source, Staged};
@@ -33,6 +34,7 @@ enum Msg {
     ModDone { result: Res<Option<Extra>> },
     ModActivity(String),
     ModIcon { slug: String, bytes: Option<Vec<u8>> },
+    MicrosoftLogin(Res<MicrosoftAccount>),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -91,6 +93,9 @@ struct App {
     versions: Versions,
     selected: String,
     offline_username: String,
+    microsoft_account: Option<MicrosoftAccount>,
+    auth_busy: bool,
+    auth_error: Option<String>,
     ram: u32,
     recommended_ram: u32,
     mods: Vec<ModChoice>,
@@ -156,6 +161,9 @@ impl App {
             versions: Versions::Loading,
             selected: String::new(),
             offline_username: "Player".to_string(),
+            microsoft_account: None,
+            auth_busy: false,
+            auth_error: None,
             ram: recommended_ram,
             recommended_ram,
             mods: MODS.iter().map(|m| ModChoice { slug: m.0, label: m.1, about: m.2, on: true }).collect(),
@@ -322,16 +330,34 @@ impl App {
         });
     }
 
+    fn start_microsoft_login(&mut self) {
+        if self.auth_busy || self.microsoft_account.is_some() {
+            return;
+        }
+        self.auth_busy = true;
+        self.auth_error = None;
+        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+        thread::spawn(move || {
+            let result = auth::sign_in();
+            let _ = tx.send(Msg::MicrosoftLogin(result));
+            ctx.request_repaint();
+        });
+    }
+
     fn start_launch(&mut self) {
         if self.busy.is_some() || self.status.is_none() {
             return;
         }
         let username = self.offline_username.clone();
+        let account = self.microsoft_account.clone();
         let dir = self.mc_dir.clone();
         self.begin(Task::Launch);
         let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
         thread::spawn(move || {
-            let result = launch_offline(&dir, &username);
+            let result = match account {
+                Some(account) => launch_microsoft(&dir, &account.username, &account.uuid, &account.access_token),
+                None => launch_offline(&dir, &username),
+            };
             let _ = tx.send(Msg::Finished { what: Task::Launch, result });
             ctx.request_repaint();
         });
@@ -457,6 +483,19 @@ impl App {
                     self.extras = mods::list_extras(&game_dir(&self.mc_dir));
                 }
                 Msg::ModActivity(message) => self.mod_activity = Some(message),
+                Msg::MicrosoftLogin(result) => {
+                    self.auth_busy = false;
+                    match result {
+                        Ok(account) => {
+                            self.microsoft_account = Some(account);
+                            self.auth_error = None;
+                        }
+                        Err(error) => {
+                            self.microsoft_account = None;
+                            self.auth_error = Some(error);
+                        }
+                    }
+                }
                 Msg::ModIcon { slug, bytes } => {
                     self.mod_icon_loading.remove(&slug);
                     if let Some(bytes) = bytes {
@@ -834,7 +873,48 @@ impl App {
         }
     }
 
+    fn account_card(&mut self, ui: &mut egui::Ui) {
+        let mut start_login = false;
+        let mut sign_out = false;
+        card(ui, Some("Microsoft Account"), |ui| {
+            if let Some(account) = &self.microsoft_account {
+                ui.horizontal_wrapped(|ui| {
+                    dot(ui, ACCENT, true);
+                    ui.label(RichText::new(&account.username).strong().color(TEXT));
+                });
+                ui.label(RichText::new("Minecraft Java profile verified").color(ACCENT).small());
+                if ui.small_button("Sign out").clicked() {
+                    sign_out = true;
+                }
+            } else {
+                ui.label(RichText::new("Sign in to play with your Microsoft Minecraft account.").color(TEXT));
+                let button = ui.add_enabled(!self.auth_busy, primary_button("Sign in with Microsoft"));
+                if button.clicked() {
+                    start_login = true;
+                }
+                if self.auth_busy {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(RichText::new("Waiting for Microsoft sign-in in your browser...").color(MUTED).small());
+                    });
+                }
+            }
+            if let Some(error) = &self.auth_error {
+                ui.label(RichText::new(error).color(BAD).small());
+            }
+            ui.label(RichText::new("Your sign-in token stays in memory and is cleared when you close Swift Launcher.").color(MUTED).small());
+        });
+        if sign_out {
+            self.microsoft_account = None;
+            self.auth_error = None;
+        }
+        if start_login {
+            self.start_microsoft_login();
+        }
+    }
+
     fn home_body(&mut self, ui: &mut egui::Ui) {
+        self.account_card(ui);
         let busy = self.busy.is_some();
         let mut retry = false;
         card(ui, Some("Setup"), |ui| {
@@ -874,10 +954,10 @@ impl App {
                     }
                 });
                 ui.horizontal_wrapped(|ui| {
-                    ui.label("Offline player");
+                    ui.label("Offline username");
                     ui.add(egui::TextEdit::singleline(&mut self.offline_username).desired_width(150.0).hint_text("3-16 characters"));
                 });
-                ui.label(RichText::new("Offline mode is for local play. Online servers may require a Microsoft account.").color(MUTED).small());
+                ui.label(RichText::new("Sign in with Microsoft above for authenticated play, or use offline mode for local testing.").color(MUTED).small());
                 ui.horizontal_wrapped(|ui| {
                     ui.label("Memory");
                     ui.spacing_mut().slider_width = (ui.available_width() - 130.0).clamp(70.0, 220.0);
@@ -971,7 +1051,7 @@ impl App {
             }
         });
         if self.busy.is_none() && self.last_error.is_none() && self.progress >= 1.0 {
-            ui.label(RichText::new("Minecraft is installed. Choose an offline player name and launch directly here.").color(ACCENT));
+            ui.label(RichText::new("Minecraft is installed. Press Play to use your signed-in Microsoft account, or the offline username below.").color(ACCENT));
         }
         if self.busy == Some(Task::Launch) {
             ui.horizontal(|ui| {

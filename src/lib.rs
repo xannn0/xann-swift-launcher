@@ -5,11 +5,14 @@
 //! 3. Downloads a lean set of performance mods from Modrinth into a separate "swift"
 //!    game folder, verifying each file's SHA-512 before it is kept.
 //! 4. Writes FPS-friendly video settings (first install only).
-//! 5. Adds a "Swift" profile with tuned Java arguments to the official launcher.
+//! 5. Adds a "Swift" profile with tuned Java arguments.
+//! 6. Can launch the installed profile directly with a verified Microsoft account,
+//!    or use an offline username for local testing.
 //!
-//! You then pick "Swift" in the normal Minecraft Launcher and press Play, signing in with
-//! your own Microsoft account. Nothing runs in the background while you play.
+//! Microsoft sign-in runs in the system browser; the Minecraft access token is kept
+//! in memory for the current Swift Launcher session only.
 
+pub mod auth;
 pub mod mods;
 pub mod settings;
 pub mod update;
@@ -758,6 +761,58 @@ pub fn launch_offline(mc_dir: &Path, username: &str) -> Res<()> {
     ).map_err(|e| format!("Could not prepare Minecraft launch: {}", e))?;
     // Keep the Java process hidden on Windows, but capture its output so launch failures
     // can be diagnosed without flashing an empty java.exe console over the launcher.
+    let log_dir = game_dir(mc_dir).join("logs");
+    fs::create_dir_all(&log_dir)
+        .map_err(|e| format!("Could not create Minecraft log folder: {}", e))?;
+    let launch_log = log_dir.join("swift-launcher-launch.log");
+    let log_file = fs::File::create(&launch_log)
+        .map_err(|e| format!("Could not create launch log {}: {}", launch_log.display(), e))?;
+    let stderr_file = log_file.try_clone()
+        .map_err(|e| format!("Could not prepare launch log: {}", e))?;
+    let mut child = std::process::Command::new(&command.executable);
+    child.args(&command.args)
+        .current_dir(&command.working_dir)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::from(log_file))
+        .stderr(std::process::Stdio::from(stderr_file));
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        child.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    child.spawn()
+        .map_err(|e| format!("Could not start Java/Minecraft: {}. See {} for details.", e, launch_log.display()))?;
+    Ok(())
+}
+
+/// Launches the installed profile with a Microsoft-authenticated Minecraft account.
+pub fn launch_microsoft(mc_dir: &Path, username: &str, uuid: &str, access_token: &str) -> Res<()> {
+    use mc_launcher_core::prelude::{Account, LaunchOptions, Launcher};
+
+    if username.trim().is_empty() || uuid.trim().is_empty() || access_token.trim().is_empty() {
+        return Err("A verified Microsoft Minecraft account is required before launching.".into());
+    }
+    let status = installed_status(mc_dir).ok_or("Install a Minecraft version before launching.")?;
+    let launcher = Launcher::new(mc_dir);
+    let version = launcher.load_version(&status.version_id)
+        .map_err(|e| format!("Could not load the installed Minecraft profile: {}", e))?;
+    let runtime_root = mc_dir.join("runtime").join(format!("temurin-{}", status.java_major_version));
+    let java = find_javaw_executable(&runtime_root)
+        .ok_or("The required Eclipse Temurin Java runtime is missing. Reinstall this Minecraft version from Swift Launcher.")?;
+    let account = Account::Microsoft {
+        username: username.to_string(),
+        uuid: uuid.to_string(),
+        access_token: access_token.to_string(),
+    };
+    let command = launcher.build_launch_command_from_version(
+        &version,
+        LaunchOptions {
+            account,
+            java_executable: Some(java),
+            game_directory: Some(game_dir(mc_dir)),
+            ..Default::default()
+        },
+    ).map_err(|e| format!("Could not prepare Minecraft launch: {}", e))?;
     let log_dir = game_dir(mc_dir).join("logs");
     fs::create_dir_all(&log_dir)
         .map_err(|e| format!("Could not create Minecraft log folder: {}", e))?;
