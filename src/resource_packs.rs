@@ -91,7 +91,7 @@ pub fn search(net: &Net, cfg: &Config, query: &str, game: &str, offset: u32) -> 
 }
 
 /// Downloads the newest stable compatible release and verifies its published SHA-512.
-pub fn install(net: &Net, cfg: &Config, game_dir: &Path, game: &str, slug: &str, title: &str) -> Res<InstalledPack> {
+pub fn install(net: &Net, cfg: &Config, game_dir: &Path, game: &str, slug: &str, title: &str, log: &dyn Fn(&str)) -> Res<InstalledPack> {
     if !valid_game_version(game) { return Err(format!("\"{}\" is not a valid Minecraft version.", game)); }
     if slug.is_empty() || !slug.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
         return Err("Invalid Modrinth project identifier.".into());
@@ -106,7 +106,7 @@ pub fn install(net: &Net, cfg: &Config, game_dir: &Path, game: &str, slug: &str,
     let filename = safe_pack_filename(file["filename"].as_str().unwrap_or(""))?;
     let expected = file["hashes"]["sha512"].as_str().ok_or_else(|| format!("No SHA-512 checksum for {}; refusing installation.", filename))?.to_ascii_lowercase();
     let url = file["url"].as_str().ok_or_else(|| format!("No download URL for {}.", filename))?;
-    let data = net.get(url)?.ok_or_else(|| format!("{} was not found on Modrinth.", filename))?;
+    let data = net.get_with_progress(url, &|done, total| {\n        if total > 0 { log(&format!("Downloading {}: {}%", filename, (done.saturating_mul(100) / total).min(100))); }\n        else { log(&format!("Downloading {}: {} received", filename, done)); }\n    })?.ok_or_else(|| format!("{} was not found on Modrinth.", filename))?;
     if sha512_hex(&data) != expected {
         return Err(format!("Checksum mismatch for {}. The download was not installed.", filename));
     }
@@ -193,7 +193,7 @@ mod tests {
         });
         let dir = std::env::temp_dir().join(format!("swift-pack-install-{}", std::process::id()));
         let cfg = Config { modrinth_api: base, ..Config::from_env() };
-        install(&Net::new(), &cfg, &dir, "1.21.1", "demo", "Demo").unwrap();
+        install(&Net::new(), &cfg, &dir, "1.21.1", "demo", "Demo", &|_| {}).unwrap();
         assert_eq!(fs::read(dir.join("resourcepacks/pack.zip")).unwrap(), data);
         assert_eq!(list_installed(&dir).len(), 1);
         fs::remove_dir_all(dir).ok();
