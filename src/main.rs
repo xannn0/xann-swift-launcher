@@ -862,14 +862,14 @@ impl App {
         let profile_rect = egui::Rect::from_min_size(egui::pos2(rect.right() - 132.0, rect.top() + 18.0), egui::vec2(112.0, 34.0));
         if ui.put(profile_rect, egui::Button::new("Profiles").corner_radius(8)).clicked() { self.profiles_open = true; }
         let mut mesh = egui::Mesh::default();
-        let (top, bottom) = (Color32::from_rgb(26, 48, 40), Color32::from_rgb(14, 16, 20));
+        let (top, bottom) = (Color32::from_rgb(35, 25, 72), Color32::from_rgb(13, 11, 25));
         let i = mesh.vertices.len() as u32;
-        for (pos, col) in [(rect.left_top(), top), (rect.right_top(), Color32::from_rgb(20, 34, 44)), (rect.right_bottom(), bottom), (rect.left_bottom(), bottom)] {
+        for (pos, col) in [(rect.left_top(), top), (rect.right_top(), Color32::from_rgb(27, 20, 56)), (rect.right_bottom(), bottom), (rect.left_bottom(), bottom)] {
             mesh.vertices.push(egui::epaint::Vertex { pos, uv: egui::epaint::WHITE_UV, color: col });
         }
         mesh.indices.extend([i, i + 1, i + 2, i, i + 2, i + 3]);
         ui.painter().add(mesh);
-        // Layered pixel terrain and a softly animated emerald atmosphere.
+        // Layered pixel terrain and a softly animated violet atmosphere.
         let time = ui.input(|i| i.time) as f32;
         if self.game_process.is_none() {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(40));
@@ -883,7 +883,7 @@ impl App {
                 let wave = ((n as f32 * 1.45 + layer as f32 * 2.0).sin() * 0.5 + 0.5) * rect.height() * 0.09;
                 let height = block * (1.0 + ((n * 7 + layer * 3) % 5) as f32 * 0.65) + wave;
                 let shade = layer as u8 * 5;
-                let color = Color32::from_rgb(8 + shade, 22 + shade * 2, 25 + shade);
+                let color = Color32::from_rgb(19 + shade, 13 + shade, 39 + shade * 2);
                 let terrain = egui::Rect::from_min_size(
                     egui::pos2(x, base_y - height),
                     egui::vec2(block + 2.0, height + rect.height() * 0.4),
@@ -894,7 +894,7 @@ impl App {
                         egui::pos2(x - block * 0.2, base_y - height - block * 0.55),
                         egui::vec2(block * 1.4, block * 0.72),
                     );
-                    painter.rect_filled(crown, 2, Color32::from_rgb(15, 48, 39));
+                    painter.rect_filled(crown, 2, Color32::from_rgb(47, 30, 91));
                 }
             }
         }
