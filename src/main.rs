@@ -1286,6 +1286,19 @@ impl App {
         });
     }
 
+    fn start_modpack_launch(&mut self, pack: modpacks::InstalledModpack) {
+        if self.busy.is_some() || self.game_process.is_some() { return; }
+        let username = self.offline_username.clone();
+        let mc_dir = self.mc_dir.clone();
+        self.begin(Task::Launch);
+        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+        thread::spawn(move || {
+            let result = modpacks::launch_offline(&mc_dir, &pack, &username);
+            let _ = tx.send(Msg::Launched(result));
+            ctx.request_repaint();
+        });
+    }
+
     fn modpacks_page(&mut self, ui: &mut egui::Ui) {
         let game = self.target_game();
         ui.label(RichText::new("Modpacks").size(22.0).color(TEXT));
@@ -1305,14 +1318,23 @@ impl App {
         if self.modpack_game != game && !self.modpack_loading { self.start_modpack_search(true); }
         if let Some(error) = &self.modpack_error { ui.label(RichText::new(error).color(BAD).small()); }
         if !self.modpack_installed.is_empty() {
+            let mut launch = None;
             card(ui, Some("Installed modpacks"), |ui| {
                 for pack in &self.modpack_installed {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(&pack.title).color(TEXT));
-                        ui.label(RichText::new(format!("{} · {} · {}", pack.minecraft_version, pack.loader, pack.loader_version)).color(MUTED).small());
+                        ui.vertical(|ui| {
+                            ui.label(RichText::new(&pack.title).color(TEXT));
+                            ui.label(RichText::new(format!("{} · {} · {}", pack.minecraft_version, pack.loader, pack.loader_version)).color(MUTED).small());
+                        });
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.add_enabled(self.busy.is_none() && self.game_process.is_none(), egui::Button::new("Play").fill(ACCENT).corner_radius(8)).clicked() {
+                                launch = Some(pack.clone());
+                            }
+                        });
                     });
                 }
             });
+            if let Some(pack) = launch { self.start_modpack_launch(pack); }
         }
         let mut install = None;
         for pack in &self.modpack_hits {
