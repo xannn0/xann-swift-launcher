@@ -1527,7 +1527,7 @@ impl App {
                 ui.label(RichText::new("Current version").color(MUTED));
                 ui.label(format!("v{}", current));
                 ui.end_row();
-                ui.label(RichText::new("Latest version").color(MUTED));
+                ui.label(RichText::new("Latest published release").color(MUTED));
                 match (&self.latest, &self.upd) {
                     (Some(r), _) => ui.label(format!("v{}", r.version)),
                     (None, Upd::Checking) => ui.label(RichText::new("checking...").color(MUTED)),
