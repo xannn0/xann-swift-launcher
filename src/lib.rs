@@ -268,17 +268,36 @@ impl Net {
 
     /// GET with up to 3 attempts. Returns Ok(None) on HTTP 404.
     fn get(&self, url: &str) -> Res<Option<Vec<u8>>> {
+        self.get_with_progress(url, &|_, _| {})
+    }
+
+    /// Streams a bounded download and reports actual received bytes. A total of zero means
+    /// the server did not provide a trustworthy Content-Length header.
+    pub fn get_with_progress(&self, url: &str, progress: &dyn Fn(u64, u64)) -> Res<Option<Vec<u8>>> {
         let mut last = String::new();
         for _ in 0..3 {
             match self.agent.get(url).call() {
                 Ok(resp) => {
-                    let mut buf = Vec::new();
-                    resp.into_reader()
-                        .take(MAX_MOD_BYTES + 1)
-                        .read_to_end(&mut buf)
-                        .map_err(|e| format!("Download from {} was interrupted: {}", url, e))?;
-                    if buf.len() as u64 > MAX_MOD_BYTES {
+                    let total = resp.header("Content-Length").and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+                    if total > MAX_MOD_BYTES {
                         return Err(format!("{} is unexpectedly large; refusing it.", url));
+                    }
+                    let mut reader = resp.into_reader();
+                    let mut buf = Vec::with_capacity(total.min(MAX_MOD_BYTES) as usize);
+                    let mut chunk = [0u8; 16 * 1024];
+                    loop {
+                        let n = reader.read(&mut chunk)
+                            .map_err(|e| format!("Download from {} was interrupted: {}", url, e))?;
+                        if n == 0 { break; }
+                        buf.extend_from_slice(&chunk[..n]);
+                        let done = buf.len() as u64;
+                        if done > MAX_MOD_BYTES {
+                            return Err(format!("{} is unexpectedly large; refusing it.", url));
+                        }
+                        progress(done, total);
+                    }
+                    if total > 0 && buf.len() as u64 != total {
+                        return Err(format!("Download from {} was incomplete (received {} of {} bytes).", url, buf.len(), total));
                     }
                     return Ok(Some(buf));
                 }
