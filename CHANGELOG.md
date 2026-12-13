@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.7.0
+
+- Rebuilt the home screen and sidebar: artwork, current profile, profile cards and Explore Content.
+- Added a Profiles page. Each installed Minecraft version and modpack keeps its own worlds, and you can switch between them.
+
 ## 1.6.0
 
 - Reworked the desktop interface with Swift purple branding, a dedicated left navigation rail, account access in the top-right, and a larger Play/Stop action.

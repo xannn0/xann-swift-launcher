@@ -722,8 +722,11 @@ pub fn install(net: &Net, cfg: &Config, opt: &Options, log: &dyn Fn(&str), progr
     let ram = opt.ram.unwrap_or_else(|| recommended_ram_gb(total_ram_gb())).clamp(2, 8);
     let mut slugs: Vec<String> = opt.mods.iter().filter(|m| m.as_str() != CORE_MOD).cloned().collect();
     slugs.insert(0, CORE_MOD.to_string());
-    let game_dir = mc_dir.join(GAME_DIR_NAME);
+    let previous = game_dir(mc_dir);
+    let folder = folder_for_version(mc_dir, &game);
+    let game_dir = mc_dir.join(&folder);
     fs::create_dir_all(&game_dir).map_err(|e| e.to_string())?;
+    seed_profile(&previous, &game_dir);
 
     log(&format!("Installing Swift for Minecraft {}", game));
     progress(0.05);
@@ -734,6 +737,7 @@ pub fn install(net: &Net, cfg: &Config, opt: &Options, log: &dyn Fn(&str), progr
     progress(0.92);
     write_fps_options(&game_dir, log)?;
     add_launcher_profile(mc_dir, &version_id, &game_dir, ram, java_major, log)?;
+    select_swift_profile(mc_dir, &folder)?;
     progress(1.0);
     log("");
     log("Done! Minecraft, Fabric, mods, and the required Java runtime are installed. You can launch from Swift Launcher.");
@@ -749,7 +753,11 @@ pub struct Status {
 }
 
 pub fn installed_status(mc_dir: &Path) -> Option<Status> {
-    let root = game_dir(mc_dir);
+    status_in(&game_dir(mc_dir))
+}
+
+/// The status of one Swift profile folder.
+pub fn status_in(root: &Path) -> Option<Status> {
     let v: Value = serde_json::from_slice(&fs::read(root.join(MANIFEST_NAME)).ok()?).ok()?;
     let profile: Value = serde_json::from_slice(&fs::read(root.join("swift_profile.json")).ok()?).ok()?;
     Some(Status {
@@ -811,8 +819,70 @@ pub fn launch_offline(mc_dir: &Path, username: &str, ram: u32) -> Res<std::proce
         .map_err(|e| format!("Could not start Java/Minecraft: {}. See {} for details.", e, launch_log.display()))
 }
 
+/// The folder of the Swift profile that is currently selected.
 pub fn game_dir(mc_dir: &Path) -> PathBuf {
-    mc_dir.join(GAME_DIR_NAME)
+    let name = fs::read_to_string(mc_dir.join(ACTIVE_PROFILE_FILE)).unwrap_or_default();
+    let name = name.trim();
+    if is_profile_folder(name) && mc_dir.join(name).is_dir() {
+        mc_dir.join(name)
+    } else {
+        mc_dir.join(GAME_DIR_NAME)
+    }
+}
+
+const ACTIVE_PROFILE_FILE: &str = "swift_active_profile.txt";
+
+fn is_profile_folder(name: &str) -> bool {
+    name == GAME_DIR_NAME
+        || name.strip_prefix(GAME_DIR_NAME).and_then(|r| r.strip_prefix('-')).map(valid_game_version).unwrap_or(false)
+}
+
+/// Every installed Swift profile as (folder name, status), sorted by folder name.
+pub fn swift_profiles(mc_dir: &Path) -> Vec<(String, Status)> {
+    let mut found: Vec<(String, Status)> = fs::read_dir(mc_dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_str()?.to_string();
+            if !is_profile_folder(&name) {
+                return None;
+            }
+            status_in(&e.path()).map(|s| (name, s))
+        })
+        .collect();
+    found.sort_by(|a, b| a.0.cmp(&b.0));
+    found
+}
+
+pub fn select_swift_profile(mc_dir: &Path, name: &str) -> Res<()> {
+    if !is_profile_folder(name) {
+        return Err(format!("\"{}\" is not a Swift profile.", name));
+    }
+    fs::write(mc_dir.join(ACTIVE_PROFILE_FILE), name).map_err(|e| format!("Could not switch profile: {}", e))
+}
+
+/// Where an install of `game` goes: its existing profile, else the original folder if free,
+/// else a new folder. This keeps every installed version and its worlds separate.
+fn folder_for_version(mc_dir: &Path, game: &str) -> String {
+    if let Some((name, _)) = swift_profiles(mc_dir).into_iter().find(|(_, s)| s.game_version == game) {
+        return name;
+    }
+    let own = format!("{}-{}", GAME_DIR_NAME, game);
+    if mc_dir.join(&own).is_dir() || status_in(&mc_dir.join(GAME_DIR_NAME)).is_some() {
+        own
+    } else {
+        GAME_DIR_NAME.to_string()
+    }
+}
+
+/// Carries the player's settings, server list and added mods into a brand new profile.
+fn seed_profile(from: &Path, to: &Path) {
+    for file in ["options.txt", "servers.dat", mods::EXTRA_MANIFEST] {
+        if from != to && from.join(file).is_file() && !to.join(file).exists() {
+            let _ = fs::copy(from.join(file), to.join(file));
+        }
+    }
 }
 
 /// Removes the Swift profile and the mods Swift installed. Worlds, screenshots, settings and
@@ -842,6 +912,10 @@ pub fn uninstall(mc_dir: &Path, log: &dyn Fn(&str)) -> Res<()> {
             }
         }
         let _ = fs::remove_file(game_dir(mc_dir).join(MANIFEST_NAME));
+    }
+    // Switch to another installed profile, if there is one.
+    if let Some((name, _)) = swift_profiles(mc_dir).first() {
+        select_swift_profile(mc_dir, name)?;
     }
     log("Done. Your worlds and settings in the swift folder were kept.");
     Ok(())
@@ -910,5 +984,36 @@ mod memory_tests {
         assert_eq!(args[0], "-Xmx6G");
         assert_eq!(args[1], "-Xms6G");
         assert_eq!(&args[args.len() - 2..], ["-cp", "game.jar"]);
+    }
+}
+
+#[cfg(test)]
+mod profile_tests {
+    use super::*;
+
+    fn fake_install(dir: &Path, game: &str) {
+        fs::create_dir_all(dir).unwrap();
+        fs::write(dir.join(MANIFEST_NAME), json!({"game_version": game, "files": []}).to_string()).unwrap();
+        fs::write(dir.join("swift_profile.json"), json!({"version_id": "v", "java_major_version": 21}).to_string()).unwrap();
+    }
+
+    #[test]
+    fn versions_get_their_own_folders_and_can_be_switched() {
+        let mc = std::env::temp_dir().join(format!("swift-profiles-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&mc);
+        // The first version uses the original folder, so existing players keep their worlds.
+        assert_eq!(folder_for_version(&mc, "1.21.1"), "swift");
+        fake_install(&mc.join("swift"), "1.21.1");
+        assert_eq!(folder_for_version(&mc, "1.20.1"), "swift-1.20.1");
+        fake_install(&mc.join("swift-1.20.1"), "1.20.1");
+        assert_eq!(folder_for_version(&mc, "1.21.1"), "swift");
+        assert_eq!(swift_profiles(&mc).len(), 2);
+
+        select_swift_profile(&mc, "swift-1.20.1").unwrap();
+        assert_eq!(installed_status(&mc).unwrap().game_version, "1.20.1");
+        select_swift_profile(&mc, "swift").unwrap();
+        assert_eq!(installed_status(&mc).unwrap().game_version, "1.21.1");
+        assert!(select_swift_profile(&mc, "../elsewhere").is_err());
+        fs::remove_dir_all(mc).ok();
     }
 }

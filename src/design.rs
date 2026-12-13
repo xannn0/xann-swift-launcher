@@ -1,0 +1,806 @@
+//! The Home screen and sidebar, laid out from the 1672x941 reference design.
+//! Every position is written in the design's own units and scaled to the window.
+use super::*;
+use eframe::egui::{pos2, vec2, Align2, FontFamily, FontId, Rect, Sense, Stroke, StrokeKind};
+
+pub const DESIGN: egui::Vec2 = egui::vec2(1672.0, 941.0);
+pub const SIDEBAR: f32 = 229.0;
+
+const fn rgb(r: u8, g: u8, b: u8) -> Color32 {
+    Color32::from_rgb(r, g, b)
+}
+const PANEL: Color32 = rgb(30, 28, 45);
+const CARD: Color32 = rgb(39, 36, 57);
+const CHIP: Color32 = rgb(44, 41, 62);
+const EDGE: Color32 = rgb(58, 54, 80);
+const SOFT: Color32 = rgb(178, 172, 205);
+const PURPLE: Color32 = rgb(100, 66, 230);
+const LILAC: Color32 = rgb(150, 122, 235);
+const GREEN: Color32 = rgb(62, 214, 112);
+
+pub fn install_fonts(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    for (name, bytes) in [
+        ("inter", &include_bytes!("../assets/Inter-Regular.otf")[..]),
+        ("semibold", &include_bytes!("../assets/Inter-SemiBold.otf")[..]),
+        ("bold", &include_bytes!("../assets/Inter-Bold.otf")[..]),
+    ] {
+        fonts.font_data.insert(name.into(), std::sync::Arc::new(egui::FontData::from_static(bytes)));
+    }
+    let fallback = fonts.families[&FontFamily::Proportional].clone();
+    fonts.families.get_mut(&FontFamily::Proportional).unwrap().insert(0, "inter".into());
+    for name in ["semibold", "bold"] {
+        let mut list = vec![name.to_string()];
+        list.extend(fallback.clone());
+        fonts.families.insert(FontFamily::Name(name.into()), list);
+    }
+    ctx.set_fonts(fonts);
+}
+
+#[derive(Clone, Copy)]
+enum Weight {
+    Regular,
+    Semi,
+    Bold,
+}
+
+#[derive(Clone, Copy)]
+enum Icon {
+    Home,
+    Layers,
+    Compass,
+    Gear,
+    Info,
+    Search,
+    Download,
+    Down,
+    Right,
+    Kebab,
+    Play,
+    Stop,
+    Check,
+    Globe,
+    Puzzle,
+    Cube,
+    Sun,
+    File,
+}
+
+/// Maps design units onto the window.
+#[derive(Clone)]
+struct Canvas {
+    origin: egui::Pos2,
+    k: f32,
+    p: egui::Painter,
+}
+
+impl Canvas {
+    fn pt(&self, x: f32, y: f32) -> egui::Pos2 {
+        self.origin + vec2(x, y) * self.k
+    }
+    fn rect(&self, x: f32, y: f32, w: f32, h: f32) -> Rect {
+        Rect::from_min_size(self.pt(x, y), vec2(w, h) * self.k)
+    }
+    fn font(&self, size: f32, weight: Weight) -> FontId {
+        let family = match weight {
+            Weight::Regular => FontFamily::Proportional,
+            Weight::Semi => FontFamily::Name("semibold".into()),
+            Weight::Bold => FontFamily::Name("bold".into()),
+        };
+        FontId::new(size * self.k, family)
+    }
+    fn fill(&self, r: Rect, radius: f32, color: Color32) {
+        self.p.rect_filled(r, radius * self.k, color);
+    }
+    fn outline(&self, r: Rect, radius: f32, color: Color32) {
+        self.p.rect_stroke(r, radius * self.k, Stroke::new(1.0, color), StrokeKind::Inside);
+    }
+    /// Text whose left edge and vertical middle are at (x, y). Returns its width in design units.
+    fn text(&self, x: f32, y: f32, s: &str, size: f32, weight: Weight, color: Color32) -> f32 {
+        let r = self.p.text(self.pt(x, y), Align2::LEFT_CENTER, s, self.font(size, weight), color);
+        r.width() / self.k
+    }
+    fn width(&self, s: &str, size: f32, weight: Weight) -> f32 {
+        self.p.layout_no_wrap(s.to_string(), self.font(size, weight), Color32::WHITE).size().x / self.k
+    }
+    /// Wrapped text starting at its top-left corner, cut off with an ellipsis after `rows`.
+    fn para(&self, x: f32, y: f32, s: &str, size: f32, weight: Weight, color: Color32, width: f32, rows: usize) {
+        let mut job = egui::text::LayoutJob::simple(s.to_string(), self.font(size, weight), color, width * self.k);
+        job.wrap.max_rows = rows;
+        job.wrap.overflow_character = Some('…');
+        let galley = self.p.layout_job(job);
+        self.p.galley(self.pt(x, y), galley, color);
+    }
+    fn icon(&self, icon: Icon, x: f32, y: f32, size: f32, color: Color32, back: Color32) {
+        let c = self.pt(x, y);
+        let s = size * self.k / 2.0;
+        let at = |dx: f32, dy: f32| c + vec2(dx, dy) * s;
+        let line = Stroke::new((size * 0.1 * self.k).max(1.2), color);
+        let poly = |pts: Vec<egui::Pos2>| {
+            self.p.add(egui::Shape::convex_polygon(pts, color, Stroke::NONE));
+        };
+        let path = |pts: Vec<egui::Pos2>| {
+            self.p.add(egui::Shape::line(pts, line));
+        };
+        match icon {
+            Icon::Home => {
+                poly(vec![at(0.0, -1.0), at(1.0, -0.15), at(0.78, -0.15), at(0.78, 0.9), at(-0.78, 0.9), at(-0.78, -0.15), at(-1.0, -0.15)]);
+                self.p.rect_filled(Rect::from_min_max(at(-0.24, 0.25), at(0.24, 0.92)), 1.0, back);
+            }
+            Icon::Layers => {
+                poly(vec![at(0.0, -1.0), at(1.0, -0.45), at(0.0, 0.1), at(-1.0, -0.45)]);
+                for dy in [0.0, 0.45] {
+                    path(vec![at(-0.95, dy), at(0.0, dy + 0.52), at(0.95, dy)]);
+                }
+            }
+            Icon::Compass => {
+                self.p.circle_filled(c, s, color);
+                self.p.add(egui::Shape::convex_polygon(vec![at(0.5, -0.5), at(0.15, 0.15), at(-0.5, 0.5), at(-0.15, -0.15)], back, Stroke::NONE));
+            }
+            Icon::Gear => {
+                for n in 0..8 {
+                    let a = n as f32 * std::f32::consts::TAU / 8.0;
+                    let (sn, cs) = a.sin_cos();
+                    self.p.line_segment([at(cs * 0.5, sn * 0.5), at(cs, sn)], Stroke::new(s * 0.36, color));
+                }
+                self.p.circle_filled(c, s * 0.72, color);
+                self.p.circle_filled(c, s * 0.3, back);
+            }
+            Icon::Info => {
+                self.p.circle_filled(c, s, color);
+                self.p.circle_filled(at(0.0, -0.45), s * 0.15, back);
+                self.p.line_segment([at(0.0, -0.1), at(0.0, 0.55)], Stroke::new(s * 0.24, back));
+            }
+            Icon::Search => {
+                self.p.circle_stroke(at(-0.15, -0.15), s * 0.68, line);
+                path(vec![at(0.33, 0.33), at(0.95, 0.95)]);
+            }
+            Icon::Download => {
+                path(vec![at(0.0, -0.9), at(0.0, 0.3)]);
+                path(vec![at(-0.55, -0.2), at(0.0, 0.35), at(0.55, -0.2)]);
+                path(vec![at(-0.8, 0.85), at(0.8, 0.85)]);
+            }
+            Icon::Down => path(vec![at(-0.7, -0.3), at(0.0, 0.4), at(0.7, -0.3)]),
+            Icon::Right => {
+                path(vec![at(-0.9, 0.0), at(0.9, 0.0)]);
+                path(vec![at(0.25, -0.65), at(0.9, 0.0), at(0.25, 0.65)]);
+            }
+            Icon::Kebab => {
+                for dy in [-0.75, 0.0, 0.75] {
+                    self.p.circle_filled(at(0.0, dy), s * 0.18, color);
+                }
+            }
+            Icon::Play => poly(vec![at(-0.7, -1.0), at(0.95, 0.0), at(-0.7, 1.0)]),
+            Icon::Stop => {
+                self.p.rect_filled(Rect::from_center_size(c, vec2(1.6, 1.6) * s), 2.0, color);
+            }
+            Icon::Check => path(vec![at(-0.85, 0.05), at(-0.25, 0.65), at(0.9, -0.6)]),
+            Icon::Globe => {
+                self.p.circle_stroke(c, s * 0.9, line);
+                path(vec![at(-0.9, 0.0), at(0.9, 0.0)]);
+                path(vec![at(0.0, -0.9), at(-0.4, -0.45), at(-0.45, 0.0), at(-0.4, 0.45), at(0.0, 0.9), at(0.4, 0.45), at(0.45, 0.0), at(0.4, -0.45), at(0.0, -0.9)]);
+            }
+            Icon::Puzzle => {
+                self.p.rect_filled(Rect::from_min_max(at(-0.75, -0.5), at(0.55, 0.85)), 2.0, color);
+                self.p.circle_filled(at(-0.1, -0.6), s * 0.3, color);
+                self.p.circle_filled(at(0.65, 0.18), s * 0.3, color);
+            }
+            Icon::Cube => {
+                poly(vec![at(0.0, -1.0), at(0.9, -0.5), at(0.9, 0.5), at(0.0, 1.0), at(-0.9, 0.5), at(-0.9, -0.5)]);
+                let inner = Stroke::new(line.width * 0.7, back);
+                self.p.add(egui::Shape::line(vec![at(-0.9, -0.5), at(0.0, 0.0), at(0.9, -0.5)], inner));
+                self.p.line_segment([at(0.0, 0.0), at(0.0, 1.0)], inner);
+            }
+            Icon::Sun => {
+                self.p.circle_filled(c, s * 0.45, color);
+                for n in 0..8 {
+                    let (sn, cs) = (n as f32 * std::f32::consts::TAU / 8.0).sin_cos();
+                    self.p.line_segment([at(cs * 0.68, sn * 0.68), at(cs, sn)], line);
+                }
+            }
+            Icon::File => {
+                poly(vec![at(-0.7, -1.0), at(0.3, -1.0), at(0.75, -0.55), at(0.75, 1.0), at(-0.7, 1.0)]);
+                for dy in [-0.1, 0.4] {
+                    self.p.line_segment([at(-0.35, dy), at(0.4, dy)], Stroke::new(line.width * 0.8, back));
+                }
+            }
+        }
+    }
+}
+
+/// A clickable area with a painted background that brightens on hover.
+fn hit(ui: &egui::Ui, c: &Canvas, id: impl std::hash::Hash + std::fmt::Debug, r: Rect, radius: f32, fill: Color32) -> egui::Response {
+    let response = ui.interact(r, ui.scope_id().with(id), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    if fill != Color32::TRANSPARENT {
+        let shade = if response.hovered() && ui.is_enabled() { fill.gamma_multiply(1.18) } else { fill };
+        c.fill(r, radius, shade);
+    } else if response.hovered() {
+        c.fill(r, radius, Color32::from_white_alpha(10));
+    }
+    response
+}
+
+/// One card in Explore Content, from search results or the installed list.
+struct Item {
+    slug: String,
+    title: String,
+    description: String,
+    downloads: Option<u64>,
+    installed: bool,
+}
+
+impl App {
+    pub(super) fn design_sidebar(&mut self, ui: &mut egui::Ui, k: f32) {
+        let full = ui.max_rect();
+        let c = Canvas { origin: full.min, k, p: ui.painter().clone() };
+        let h = full.height() / k;
+        c.fill(full, 0.0, rgb(27, 25, 40));
+        c.p.line_segment([c.pt(SIDEBAR, 0.0), c.pt(SIDEBAR, h)], Stroke::new(1.0, EDGE));
+        // Soft shapes in the lower corner.
+        for (pts, color) in [
+            ([(0.0, 0.79), (0.0, 1.0), (0.52, 1.0)], rgb(46, 39, 78)),
+            ([(0.0, 0.9), (0.0, 1.0), (0.9, 1.0)], rgb(38, 33, 64)),
+        ] {
+            let pts = pts.iter().map(|(x, y)| c.pt(x * SIDEBAR, y * h)).collect();
+            c.p.add(egui::Shape::convex_polygon(pts, color, Stroke::NONE));
+        }
+        // Lightning logo.
+        let bolt = |a: (f32, f32), b: (f32, f32), d: (f32, f32)| {
+            c.p.add(egui::Shape::convex_polygon(vec![c.pt(a.0, a.1), c.pt(b.0, b.1), c.pt(d.0, d.1)], rgb(108, 72, 240), Stroke::NONE));
+        };
+        bolt((74.0, 34.0), (38.0, 66.0), (62.0, 66.0));
+        bolt((44.0, 88.0), (78.0, 56.0), (54.0, 56.0));
+        c.text(96.0, 49.0, "Swift", 23.0, Weight::Bold, TEXT);
+        c.text(96.0, 73.0, "Launcher", 22.0, Weight::Semi, TEXT);
+
+        let update = self.update_available();
+        for (page, name, icon, y) in [
+            (Page::Home, "Home", Icon::Home, 165.0),
+            (Page::Profiles, "Profiles", Icon::Layers, 240.0),
+            (Page::Mods, "Explore", Icon::Compass, 310.0),
+            (Page::Settings, "Settings", Icon::Gear, 427.0),
+            (Page::About, "About", Icon::Info, 489.0),
+        ] {
+            let selected = self.page == page;
+            let r = c.rect(15.0, y - 34.0, 186.0, 68.0);
+            let back = if selected { rgb(48, 41, 82) } else { rgb(27, 25, 40) };
+            if selected {
+                c.fill(c.rect(15.0, y - 34.0, 40.0, 68.0), 14.0, PURPLE);
+                c.fill(c.rect(20.0, y - 34.0, 181.0, 68.0), 12.0, back);
+            }
+            if hit(ui, &c, ("nav", name), r, 12.0, Color32::TRANSPARENT).clicked() {
+                self.page = page;
+            }
+            let color = if selected { TEXT } else { SOFT };
+            c.icon(icon, 58.0, y, 30.0, color, back);
+            c.text(93.0, y, name, 19.0, Weight::Semi, color);
+            if page == Page::Settings && update {
+                c.p.circle_filled(c.pt(186.0, y), 5.0 * k, GREEN);
+            }
+        }
+        c.p.line_segment([c.pt(35.0, 369.0), c.pt(192.0, 369.0)], Stroke::new(1.0, EDGE));
+        c.text(36.0, h - 42.0, &format!("v{}", APP_VERSION), 16.0, Weight::Regular, SOFT);
+    }
+
+    pub(super) fn design_home(&mut self, ui: &mut egui::Ui, k: f32) {
+        let full = ui.max_rect();
+        // The design's x = SIDEBAR is this panel's left edge.
+        let c = Canvas { origin: full.min - vec2(SIDEBAR * k, 0.0), k, p: ui.painter().clone() };
+        let w = SIDEBAR + full.width() / k;
+        let h = full.height() / k;
+        self.load_home_content();
+
+        c.fill(full, 0.0, rgb(23, 21, 34));
+        // Night sky behind the artwork, fading into the page colour.
+        let mut sky = egui::Mesh::default();
+        let (top, bottom) = (rgb(34, 25, 68), rgb(23, 21, 34));
+        for (x, y, color) in [(SIDEBAR, 0.0, top), (w, 0.0, top), (w, 420.0, bottom), (SIDEBAR, 420.0, bottom)] {
+            sky.colored_vertex(c.pt(x, y), color);
+        }
+        sky.add_triangle(0, 1, 2);
+        sky.add_triangle(0, 2, 3);
+        c.p.add(sky);
+        let art = self.art.get_or_insert_with(|| {
+            let image = image::load_from_memory(include_bytes!("../assets/hero.png")).expect("bundled artwork").to_rgba8();
+            let size = [image.width() as usize, image.height() as usize];
+            ui.ctx().load_texture("hero", egui::ColorImage::from_rgba_unmultiplied(size, image.as_raw()), egui::TextureOptions::LINEAR)
+        });
+        c.p.image(art.id(), c.rect(w - 1032.0, 0.0, 1032.0, 416.0), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+
+        self.design_hero(ui, &c, w);
+        self.design_profiles(ui, &c, w);
+        self.design_explore(ui, &c, w, h);
+        self.design_stop_dialog(ui.ctx());
+    }
+
+    /// Starts the searches the cards on Home need.
+    fn load_home_content(&mut self) {
+        match self.download_tab {
+            DownloadTab::Mods => self.ensure_mods(),
+            DownloadTab::ResourcePacks => {
+                let game = self.profile_game();
+                if !game.is_empty() && self.resource_game != game && !self.resource_loading {
+                    self.start_resource_search(true);
+                }
+            }
+            DownloadTab::Modpacks => {
+                let game = self.target_game();
+                if !game.is_empty() && self.modpack_game != game && !self.modpack_loading {
+                    self.start_modpack_search(true);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn profile_title(&self) -> String {
+        if let Some(p) = self.active_pack() {
+            return p.title;
+        }
+        let game = self.status.as_ref().map(|s| s.game_version.clone()).unwrap_or_else(|| self.selected.clone());
+        format!("Fabric Loader {}", game).trim_end().to_string()
+    }
+
+    fn design_hero(&mut self, ui: &mut egui::Ui, c: &Canvas, w: f32) {
+        c.text(265.0, 97.0, "CURRENT PROFILE", 20.0, Weight::Semi, LILAC);
+        c.para(263.0, 115.0, &self.profile_title(), 43.0, Weight::Bold, Color32::WHITE, 760.0, 1);
+        c.p.circle_filled(c.pt(272.0, 182.0), 7.0 * c.k, GREEN);
+        c.text(287.0, 182.0, "Minecraft Java Edition", 19.0, Weight::Regular, TEXT);
+
+        let playable = self.status.is_some() || self.active_pack().is_some();
+        let running = self.game_process.is_some();
+        let ready = matches!(self.versions, Versions::Ready(_)) && !self.selected.is_empty();
+        let (label, icon) = match self.busy {
+            Some(Task::Launch) => ("STARTING...".to_string(), None),
+            Some(Task::Install) => (format!("INSTALLING {}%", (self.progress * 100.0) as u32), None),
+            Some(Task::Remove) => ("REMOVING...".to_string(), None),
+            None if running => ("STOP".to_string(), Some(Icon::Stop)),
+            None if playable => ("PLAY".to_string(), Some(Icon::Play)),
+            None => ("INSTALL".to_string(), Some(Icon::Download)),
+        };
+        let enabled = self.busy.is_none() && (running || playable || ready);
+        let color = if running { rgb(214, 70, 100) } else if enabled { PURPLE } else { rgb(70, 56, 128) };
+        let play = c.rect(265.0, 226.0, 426.0, 75.0);
+        let clicked = hit(ui, c, "play", play, 16.0, color).clicked();
+        let text_width = c.width(&label, 31.0, Weight::Bold);
+        let gap = if icon.is_some() { 46.0 } else { 0.0 };
+        let left = 265.0 + (426.0 - text_width - gap) / 2.0;
+        if let Some(icon) = icon {
+            c.icon(icon, left + 13.0, 263.5, 28.0, Color32::WHITE, color);
+        }
+        c.text(left + gap, 263.5, &label, 31.0, Weight::Bold, Color32::WHITE);
+        if clicked && enabled {
+            if running {
+                self.confirm_stop = true;
+            } else if playable {
+                self.start_launch();
+            } else {
+                self.start_install();
+            }
+        }
+
+        for (name, icon, x, page) in [("Profiles", Icon::Layers, 265.0, Page::Profiles), ("Explore", Icon::Compass, 485.0, Page::Mods)] {
+            if hit(ui, c, ("hero", name), c.rect(x, 318.0, 205.0, 59.0), 14.0, CHIP).clicked() {
+                self.page = page;
+            }
+            let left = x + (205.0 - c.width(name, 20.0, Weight::Semi) - 42.0) / 2.0;
+            c.icon(icon, left + 14.0, 347.5, 28.0, TEXT, CHIP);
+            c.text(left + 42.0, 347.5, name, 20.0, Weight::Semi, TEXT);
+        }
+
+        // Anything that needs attention sits under the buttons.
+        let message = self.last_error.clone().map(|e| (e, BAD)).or_else(|| {
+            self.notice.as_ref().map(|n| (n.text.clone(), if n.good { GREEN } else { WARN }))
+        });
+        if self.busy == Some(Task::Install) {
+            c.fill(c.rect(265.0, 386.0, 426.0, 6.0), 3.0, CHIP);
+            c.fill(c.rect(265.0, 386.0, 426.0 * self.progress.clamp(0.0, 1.0), 6.0), 3.0, LILAC);
+        } else if let Some((text, color)) = message {
+            c.para(265.0, 384.0, &text, 15.0, Weight::Regular, color, 640.0, 1);
+        }
+
+        // Account chip.
+        let chip = c.rect(w - 262.0, 45.0, 228.0, 73.0);
+        if hit(ui, c, "account", chip, 18.0, rgb(24, 19, 46)).clicked() {
+            self.profiles_open = true;
+        }
+        let name = if self.offline_username.trim().is_empty() { "Account".to_string() } else { self.offline_username.trim().to_string() };
+        c.p.circle_filled(c.pt(w - 224.0, 82.0), 23.0 * c.k, PURPLE);
+        let initial: String = name.chars().take(1).collect::<String>().to_uppercase();
+        c.p.text(c.pt(w - 224.0, 82.0), Align2::CENTER_CENTER, initial, c.font(22.0, Weight::Bold), Color32::WHITE);
+        c.para(w - 187.0, 70.0, &name, 19.0, Weight::Semi, TEXT, 116.0, 1);
+        c.icon(Icon::Down, w - 59.0, 82.0, 18.0, TEXT, CHIP);
+
+        if self.update_available() {
+            let version = self.latest.as_ref().map(|r| r.version.to_string()).unwrap_or_default();
+            let label = format!("Update {} available", version);
+            let width = c.width(&label, 16.0, Weight::Semi) + 34.0;
+            if hit(ui, c, "update", c.rect(w - 278.0 - width, 62.0, width, 40.0), 20.0, PURPLE).clicked() {
+                self.page = Page::Settings;
+            }
+            c.text(w - 261.0 - width, 82.0, &label, 16.0, Weight::Semi, Color32::WHITE);
+        }
+    }
+
+    fn design_profiles(&mut self, ui: &mut egui::Ui, c: &Canvas, w: f32) {
+        c.text(262.0, 424.0, "Your Profiles", 22.0, Weight::Bold, TEXT);
+        let all_width = c.width("Manage all profiles", 16.0, Weight::Regular) + 30.0;
+        let all = c.rect(w - 36.0 - all_width, 410.0, all_width, 30.0);
+        if hit(ui, c, "all-profiles", all, 6.0, Color32::TRANSPARENT).clicked() {
+            self.page = Page::Profiles;
+        }
+        c.text(w - 36.0 - all_width, 425.0, "Manage all profiles", 16.0, Weight::Regular, SOFT);
+        c.icon(Icon::Right, w - 45.0, 425.0, 18.0, SOFT, CARD);
+
+        // (title, Swift folder or modpack key, is a modpack, selected)
+        let active = self.active_pack();
+        let folder = game_dir(&self.mc_dir).file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
+        let mut cards: Vec<(String, String, Option<String>, bool)> = Vec::new();
+        for (name, s) in swift_profiles(&self.mc_dir) {
+            let selected = active.is_none() && name == folder;
+            cards.push((format!("Fabric Loader\n{}", s.game_version), name, None, selected));
+        }
+        for p in &self.modpack_installed {
+            cards.push((p.title.clone(), Self::pack_key(p), Some(p.slug.clone()), active.as_ref() == Some(p)));
+        }
+        cards.sort_by_key(|card| !card.3);
+        let cw = (w - 36.0 - 254.0 - 38.0) / 3.0;
+        let can_switch = self.can_switch();
+        let (mut pick, mut go) = (None, None);
+        for i in 0..3 {
+            let x = 254.0 + i as f32 * (cw + 19.0);
+            let r = c.rect(x, 445.0, cw, 108.0);
+            let Some((title, key, pack, selected)) = cards.get(i) else {
+                if i == cards.len() {
+                    if hit(ui, c, "new-profile", r, 14.0, PANEL).clicked() {
+                        go = Some(Page::Profiles);
+                    }
+                    c.outline(r, 14.0, EDGE);
+                    c.text(x + 30.0, 499.0, "+", 36.0, Weight::Regular, LILAC);
+                    c.text(x + 108.0, 487.0, "New profile", 18.0, Weight::Semi, TEXT);
+                    c.text(x + 108.0, 512.0, "Add a version or a modpack", 15.0, Weight::Regular, SOFT);
+                }
+                continue;
+            };
+            let clicked = hit(ui, c, ("profile", key), r, 14.0, CARD).clicked();
+            c.outline(r, 14.0, if *selected { rgb(112, 104, 150) } else { EDGE });
+            let tile = c.rect(x + 18.0, 463.0, 72.0, 72.0);
+            c.fill(tile, 12.0, CHIP);
+            match pack.as_ref().and_then(|slug| self.mod_icons.get(slug)) {
+                Some(t) => egui::Image::new((t.id(), tile.size())).corner_radius(12.0 * c.k).paint_at(ui, tile.shrink(6.0 * c.k)),
+                None if pack.is_none() => c.icon(Icon::Layers, x + 54.0, 499.0, 42.0, LILAC, CHIP),
+                None => c.icon(Icon::Cube, x + 54.0, 499.0, 42.0, LILAC, CHIP),
+            }
+            let two_lines = title.contains('\n');
+            let ty = if *selected { 462.0 } else if two_lines { 468.0 } else { 484.0 };
+            c.para(x + 107.0, ty, title, 18.0, Weight::Semi, TEXT, cw - 140.0, 2);
+            if *selected {
+                let badge = c.rect(x + 107.0, 515.0, 86.0, 26.0);
+                c.fill(badge, 13.0, rgb(28, 74, 52));
+                c.outline(badge, 13.0, rgb(52, 130, 84));
+                c.p.text(badge.center(), Align2::CENTER_CENTER, "Selected", c.font(15.0, Weight::Semi), GREEN);
+            }
+            let settings = c.rect(x + cw - 90.0, 514.0, 78.0, 30.0);
+            let explore = c.rect(x + cw - 172.0, 514.0, 68.0, 30.0);
+            if hit(ui, c, ("card-explore", key), explore, 6.0, Color32::TRANSPARENT).clicked() {
+                pick = Some((key.clone(), pack.is_some()));
+                go = Some(Page::Mods);
+            }
+            if hit(ui, c, ("card-settings", key), settings, 6.0, Color32::TRANSPARENT).clicked() {
+                pick = Some((key.clone(), pack.is_some()));
+                go = Some(Page::Profiles);
+            }
+            c.p.text(explore.center(), Align2::CENTER_CENTER, "Explore", c.font(16.0, Weight::Regular), SOFT);
+            c.text(x + cw - 100.0, 529.0, "|", 16.0, Weight::Regular, EDGE);
+            c.p.text(settings.center(), Align2::CENTER_CENTER, "Settings", c.font(16.0, Weight::Regular), SOFT);
+            if hit(ui, c, ("kebab", key), c.rect(x + cw - 36.0, 458.0, 28.0, 36.0), 8.0, Color32::TRANSPARENT).clicked() {
+                go = Some(Page::Profiles);
+            }
+            c.icon(Icon::Kebab, x + cw - 22.0, 475.0, 20.0, SOFT, CARD);
+            if clicked {
+                pick = Some((key.clone(), pack.is_some()));
+            }
+        }
+        if let (Some((key, is_pack)), true) = (pick, can_switch) {
+            if is_pack {
+                self.select_pack(Some(key));
+            } else {
+                self.select_swift(&key);
+            }
+        }
+        if let Some(page) = go {
+            self.page = page;
+        }
+    }
+
+    fn explore_items(&self) -> (Vec<Item>, bool, Option<String>) {
+        let has_mod = |slug: &str| self.extras.iter().any(|e| e.slug == slug) || (slug == "sodium" && self.status.is_some());
+        let has_pack = |slug: &str| self.resource_installed.iter().any(|p| p.slug == slug);
+        let has_modpack = |slug: &str| self.modpack_installed.iter().any(|p| p.slug == slug);
+        let own = |slug: &str, title: &str, about: String| Item { slug: slug.into(), title: title.into(), description: about, downloads: None, installed: true };
+        macro_rules! hits {
+            ($list:expr, $has:ident) => {
+                $list.iter().map(|h| Item { slug: h.slug.clone(), title: h.title.clone(), description: h.description.clone(), downloads: Some(h.downloads), installed: $has(&h.slug) }).collect()
+            };
+        }
+        let only = self.show_installed_only;
+        match self.download_tab {
+            DownloadTab::Mods => {
+                let items = if only { self.extras.iter().map(|e| own(&e.slug, &e.title, format!("Version {}", e.version))).collect() } else { hits!(self.mod_hits, has_mod) };
+                (items, self.mod_loading, self.mod_error.clone())
+            }
+            DownloadTab::ResourcePacks => {
+                let items = if only { self.resource_installed.iter().map(|p| own(&p.slug, &p.title, format!("Version {}", p.version))).collect() } else { hits!(self.resource_hits, has_pack) };
+                (items, self.resource_loading, self.resource_error.clone())
+            }
+            DownloadTab::Modpacks => {
+                let items = if only { self.modpack_installed.iter().map(|p| own(&p.slug, &p.title, format!("Minecraft {}", p.minecraft_version))).collect() } else { hits!(self.modpack_hits, has_modpack) };
+                (items, self.modpack_loading, self.modpack_error.clone())
+            }
+            _ => (Vec::new(), false, None),
+        }
+    }
+
+    fn design_explore(&mut self, ui: &mut egui::Ui, c: &Canvas, w: f32, h: f32) {
+        let panel = c.rect(248.0, 581.0, w - 284.0, h - 620.0);
+        c.fill(panel, 18.0, PANEL);
+        c.outline(panel, 18.0, EDGE);
+        c.icon(Icon::Compass, 286.0, 621.0, 30.0, LILAC, PANEL);
+        c.text(312.0, 621.0, "Explore Content", 22.0, Weight::Bold, TEXT);
+
+        // Search box.
+        let search = c.rect(650.0, 598.0, w - 582.0 - 650.0, 46.0);
+        c.fill(search, 12.0, rgb(34, 31, 50));
+        c.outline(search, 12.0, EDGE);
+        c.icon(Icon::Search, 676.0, 621.0, 22.0, SOFT, PANEL);
+        let tab = self.download_tab;
+        let hint = match tab {
+            DownloadTab::ResourcePacks => "Search resource packs...",
+            DownloadTab::Modpacks => "Search modpacks...",
+            _ => "Search mods...",
+        };
+        let font = c.font(19.0, Weight::Regular);
+        let query = match tab {
+            DownloadTab::ResourcePacks => &mut self.resource_query,
+            DownloadTab::Modpacks => &mut self.modpack_query,
+            _ => &mut self.mod_query,
+        };
+        let edit = egui::TextEdit::singleline(query)
+            .hint_text(egui::RichText::new(hint).color(SOFT))
+            .font(font)
+            .frame(egui::Frame::NONE)
+            .align(egui::Align2::LEFT_CENTER);
+        let response = ui.put(Rect::from_min_max(c.pt(699.0, 600.0), search.max - vec2(8.0, 2.0) * c.k), edit);
+        if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            self.show_installed_only = false;
+            match tab {
+                DownloadTab::Mods => {
+                    self.mod_hits.clear();
+                    self.start_mod_search(true);
+                }
+                DownloadTab::ResourcePacks => {
+                    self.resource_hits.clear();
+                    self.start_resource_search(true);
+                }
+                DownloadTab::Modpacks => {
+                    self.modpack_hits.clear();
+                    self.start_modpack_search(true);
+                }
+                _ => {}
+            }
+        }
+
+        // Loader and source are fixed for now, so they are labels rather than menus.
+        let loader = self.active_pack().map(|p| {
+            let mut name = p.loader;
+            if let Some(first) = name.get_mut(..1) {
+                first.make_ascii_uppercase();
+            }
+            name
+        });
+        for (x, width, icon, label) in [(w - 563.0, 145.0, Icon::Layers, loader.unwrap_or_else(|| "Fabric".into())), (w - 401.0, 178.0, Icon::Globe, "Modrinth".into())] {
+            let r = c.rect(x, 598.0, width, 46.0);
+            c.fill(r, 12.0, CHIP);
+            c.icon(icon, x + 28.0, 621.0, 22.0, TEXT, CHIP);
+            c.text(x + 52.0, 621.0, &label, 17.0, Weight::Semi, TEXT);
+        }
+        let only = self.show_installed_only;
+        let installed_color = if only { PURPLE } else { CHIP };
+        if hit(ui, c, "installed-filter", c.rect(w - 205.0, 598.0, 151.0, 46.0), 12.0, installed_color).clicked() {
+            self.show_installed_only = !only;
+        }
+        c.icon(Icon::Check, w - 171.0, 621.0, 22.0, TEXT, installed_color);
+        c.text(w - 146.0, 621.0, "Installed", 18.0, Weight::Semi, TEXT);
+
+        // Tabs.
+        for (value, name, icon, x, width) in [
+            (DownloadTab::Mods, "Mods", Icon::Puzzle, 268.0, 150.0),
+            (DownloadTab::ResourcePacks, "Resource Packs", Icon::Cube, 436.0, 202.0),
+            (DownloadTab::Shaders, "Shaders", Icon::Sun, 656.0, 149.0),
+            (DownloadTab::DataPacks, "Data Packs", Icon::File, 823.0, 170.0),
+            (DownloadTab::Modpacks, "Modpacks", Icon::Cube, 1011.0, 166.0),
+        ] {
+            let selected = tab == value;
+            let fill = if selected { PURPLE } else { CARD };
+            if hit(ui, c, ("tab", name), c.rect(x, 661.0, width, 46.0), 12.0, fill).clicked() {
+                self.download_tab = value;
+            }
+            let left = x + (width - c.width(name, 17.0, Weight::Semi) - 34.0) / 2.0;
+            c.icon(icon, left + 11.0, 684.0, 23.0, TEXT, fill);
+            c.text(left + 34.0, 684.0, name, 17.0, Weight::Semi, TEXT);
+        }
+        let see_all = c.rect(w - 165.0, 669.0, 112.0, 30.0);
+        if hit(ui, c, "see-all", see_all, 6.0, Color32::TRANSPARENT).clicked() {
+            self.page = Page::Mods;
+        }
+        c.p.text(see_all.center(), Align2::CENTER_CENTER, "See all results", c.font(15.0, Weight::Regular), SOFT);
+
+        let (items, loading, error) = self.explore_items();
+        let wanted: Vec<(String, String)> = items.iter().take(4).map(|item| {
+            let url = self.mod_hits.iter().map(|h| (&h.slug, &h.icon_url))
+                .chain(self.resource_hits.iter().map(|h| (&h.slug, &h.icon_url)))
+                .chain(self.modpack_hits.iter().map(|h| (&h.slug, &h.icon_url)))
+                .find(|(slug, _)| **slug == item.slug)
+                .map(|(_, url)| url.clone())
+                .unwrap_or_default();
+            (item.slug.clone(), url)
+        }).chain(self.modpack_installed.iter().map(|p| (p.slug.clone(), String::new()))).collect();
+        self.load_icons(wanted);
+
+        let busy = self.mod_busy.is_some() || self.resource_busy.is_some() || self.modpack_busy.is_some();
+        let activity = if self.mod_busy.is_some() {
+            self.mod_activity.clone()
+        } else if self.modpack_busy.is_some() {
+            self.modpack_activity.clone()
+        } else {
+            self.resource_activity.clone()
+        };
+        if items.is_empty() {
+            let message = match (tab, loading, &error) {
+                (DownloadTab::Shaders, ..) => "Shaders are not supported yet.".to_string(),
+                (DownloadTab::DataPacks, ..) => "Data packs are not supported yet.".to_string(),
+                (_, true, _) => "Loading...".to_string(),
+                (_, _, Some(e)) => e.clone(),
+                _ if only => "Nothing installed here yet.".to_string(),
+                _ => "No results.".to_string(),
+            };
+            c.para(282.0, 745.0, &message, 18.0, Weight::Regular, SOFT, w - 350.0, 3);
+        }
+
+        let cw = (w - 36.0 - 19.0 - 265.0 - 54.0) / 4.0;
+        let pack_active = self.active_pack().is_some();
+        let mut install = None;
+        for (i, item) in items.iter().take(4).enumerate() {
+            let x = 265.0 + i as f32 * (cw + 18.0);
+            let r = c.rect(x, 727.0, cw, 156.0);
+            c.fill(r, 14.0, CARD);
+            c.outline(r, 14.0, EDGE);
+            let tile = c.rect(x + 17.0, 747.0, 66.0, 66.0);
+            match self.mod_icons.get(&item.slug) {
+                Some(t) => egui::Image::new((t.id(), tile.size())).corner_radius(10.0 * c.k).paint_at(ui, tile),
+                None => {
+                    c.fill(tile, 10.0, CHIP);
+                    let initial: String = item.title.chars().take(1).collect();
+                    c.p.text(tile.center(), Align2::CENTER_CENTER, initial, c.font(28.0, Weight::Bold), LILAC);
+                }
+            }
+            c.para(x + 97.0, 746.0, &item.title, 18.0, Weight::Bold, TEXT, cw - 108.0, 1);
+            c.para(x + 97.0, 775.0, &item.description, 16.0, Weight::Regular, SOFT, cw - 108.0, 2);
+            if let Some(count) = item.downloads {
+                c.icon(Icon::Download, x + 24.0, 854.0, 17.0, SOFT, CARD);
+                c.text(x + 36.0, 854.0, &human_count(count), 16.0, Weight::Regular, SOFT);
+            }
+            // Mods belong to Swift profiles, not to modpacks.
+            let blocked = tab == DownloadTab::Mods && pack_active;
+            let button = c.rect(x + cw - 88.0, 833.0, 74.0, 38.0);
+            let enabled = !item.installed && !busy && !blocked && self.busy.is_none() && self.game_process.is_none();
+            let fill = if item.installed { rgb(28, 74, 52) } else if enabled { PURPLE } else { rgb(62, 52, 108) };
+            let mut response = hit(ui, c, ("install", &item.slug), button, 10.0, fill);
+            if blocked {
+                response = response.on_hover_text("Switch to a Fabric profile to add single mods.");
+            }
+            if response.clicked() && enabled {
+                install = Some((item.slug.clone(), item.title.clone()));
+            }
+            let label = if item.installed { "Added" } else { "Install" };
+            c.p.text(button.center(), Align2::CENTER_CENTER, label, c.font(16.0, Weight::Semi), Color32::WHITE);
+        }
+        if busy {
+            let text = activity.unwrap_or_else(|| "Working...".into());
+            c.para(282.0, 888.0, &text, 13.0, Weight::Regular, LILAC, w - 350.0, 1);
+        } else if let (Some(e), false) = (&error, items.is_empty()) {
+            c.para(282.0, 888.0, e, 13.0, Weight::Regular, BAD, w - 350.0, 1);
+        }
+        if let Some((slug, title)) = install {
+            match tab {
+                DownloadTab::Mods => self.start_mod_install(slug, title),
+                DownloadTab::ResourcePacks => self.start_resource_install(slug, title),
+                DownloadTab::Modpacks => self.start_modpack_install(slug, title),
+                _ => {}
+            }
+        }
+    }
+
+    pub(super) fn design_stop_dialog(&mut self, ctx: &egui::Context) {
+        if !self.confirm_stop {
+            return;
+        }
+        egui::Window::new("Stop Minecraft?").collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {
+            ui.set_max_width(360.0);
+            ui.label(RichText::new("Force-stopping can interrupt saving and may lose unsaved world progress. Close Minecraft normally if possible.").color(WARN));
+            ui.horizontal(|ui| {
+                if ui.button("Cancel").clicked() {
+                    self.confirm_stop = false;
+                }
+                if ui.add(egui::Button::new("Stop anyway").fill(BAD)).clicked() {
+                    self.stop_game();
+                }
+            });
+        });
+    }
+
+    pub(super) fn profiles_page(&mut self, ui: &mut egui::Ui) {
+        ui.label(RichText::new("Profiles").size(30.0).family(FontFamily::Name("bold".into())).color(TEXT));
+        ui.label(RichText::new("Each Minecraft version and modpack keeps its own worlds and settings.").color(MUTED));
+        let folder = game_dir(&self.mc_dir).file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
+        let active = self.active_pack();
+        let can_switch = self.can_switch();
+        let (mut swift, mut pack) = (None, None);
+        card(ui, Some("Your profiles"), |ui| {
+            let row = |ui: &mut egui::Ui, name: String, selected: bool| {
+                let mut clicked = false;
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(name).color(TEXT));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if selected {
+                            ui.label(RichText::new("Selected").color(GREEN));
+                        } else {
+                            clicked = ui.add_enabled(can_switch, egui::Button::new("Use")).clicked();
+                        }
+                    });
+                });
+                clicked
+            };
+            for (name, s) in swift_profiles(&self.mc_dir) {
+                if row(ui, format!("Fabric Loader {}", s.game_version), active.is_none() && name == folder) {
+                    swift = Some(name);
+                }
+            }
+            for p in &self.modpack_installed {
+                if row(ui, format!("{}  ({})", p.title, p.minecraft_version), active.as_ref() == Some(p)) {
+                    pack = Some(Self::pack_key(p));
+                }
+            }
+            if ui.link("Add or remove modpacks").clicked() {
+                self.page = Page::Mods;
+                self.download_tab = DownloadTab::Modpacks;
+            }
+        });
+        if let Some(name) = swift {
+            self.select_swift(&name);
+        }
+        if let Some(key) = pack {
+            self.select_pack(Some(key));
+        }
+        let installed = swift_profiles(&self.mc_dir).iter().any(|(_, s)| s.game_version == self.selected);
+        let ready = matches!(self.versions, Versions::Ready(_)) && !self.selected.is_empty();
+        let label = if installed { format!("Update {}", self.selected) } else { format!("Install {}", self.selected) };
+        self.home_body(ui);
+        if ui.add_enabled(ready && self.busy.is_none() && self.game_process.is_none(), primary_button(&label)).clicked() {
+            self.start_install();
+        }
+        if self.busy.is_some() {
+            ui.add(egui::ProgressBar::new(self.progress).fill(ACCENT).show_percentage());
+        }
+    }
+
+    pub(super) fn about_page(&mut self, ui: &mut egui::Ui) {
+        ui.label(RichText::new("About").size(30.0).family(FontFamily::Name("bold".into())).color(TEXT));
+        card(ui, None, |ui| {
+            ui.label(RichText::new(format!("Swift Launcher {}", APP_VERSION)).color(TEXT));
+            ui.label(RichText::new(format!("Minecraft folder: {}", self.mc_dir.display())).color(MUTED).small());
+            ui.hyperlink_to("GitHub", "https://github.com/xannn0/xann-swift-launcher");
+            ui.label(RichText::new("Interface font: Inter (SIL Open Font License). Not an official Minecraft product.").color(MUTED).small());
+        });
+    }
+}

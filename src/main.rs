@@ -12,13 +12,15 @@ use swift_core::settings::{self, Settings};
 use swift_core::update::{self, Release, Source, Staged};
 use swift_core::*;
 
-const ACCENT: Color32 = Color32::from_rgb(125, 82, 255);
+mod design;
+
+const ACCENT: Color32 = Color32::from_rgb(112, 78, 236);
 const WARN: Color32 = Color32::from_rgb(245, 190, 96);
 const BAD: Color32 = Color32::from_rgb(242, 96, 124);
 const MUTED: Color32 = Color32::from_rgb(169, 160, 198);
 const TEXT: Color32 = Color32::from_rgb(247, 244, 255);
-const BG: Color32 = Color32::from_rgb(13, 10, 26);
-const SURFACE: Color32 = Color32::from_rgb(28, 22, 48);
+const BG: Color32 = Color32::from_rgb(23, 21, 34);
+const SURFACE: Color32 = Color32::from_rgb(34, 31, 50);
 const BORDER: Color32 = Color32::from_rgb(69, 54, 105);
 const INK: Color32 = Color32::from_rgb(20, 13, 39);
 
@@ -54,8 +56,10 @@ enum Task {
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
     Home,
+    Profiles,
     Mods,
     Settings,
+    About,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -104,6 +108,7 @@ struct App {
     selected: String,
     offline_username: String,
     profiles_open: bool,
+    art: Option<egui::TextureHandle>,
     ram: u32,
     recommended_ram: u32,
     mods: Vec<ModChoice>,
@@ -164,6 +169,7 @@ struct App {
 impl App {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         setup_style(&cc.egui_ctx);
+        design::install_fonts(&cc.egui_ctx);
         let settings = settings::load();
         cc.egui_ctx.set_zoom_factor(settings.ui_scale);
         let (tx, rx) = channel();
@@ -193,6 +199,7 @@ impl App {
             selected: String::new(),
             offline_username: settings.player_name.clone(),
             profiles_open: false,
+            art: None,
             ram: settings.ram_gb.unwrap_or(recommended_ram),
             recommended_ram,
             mods: MODS.iter().map(|m| ModChoice { slug: m.0, label: m.1, about: m.2, on: true }).collect(),
@@ -247,8 +254,8 @@ impl App {
             ctx: cc.egui_ctx.clone(),
         };
         app.extras = mods::list_extras(&game_dir(&app.mc_dir));
-        app.resource_installed = resource_packs::list_installed(&game_dir(&app.mc_dir));
         app.modpack_installed = modpacks::list_installed(&app.mc_dir);
+        app.resource_installed = resource_packs::list_installed(&app.profile_dir());
         app.load_versions();
         if app.settings.check_on_startup {
             app.start_check();
@@ -378,6 +385,8 @@ impl App {
         opt.ram = Some(self.ram);
         self.remember_choices();
         opt.mods = self.mods.iter().filter(|m| m.on).map(|m| m.slug.to_string()).collect();
+        self.settings.active_pack = None;
+        let _ = settings::save(&self.settings);
         self.begin(Task::Install);
         let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
         thread::spawn(move || {
@@ -397,7 +406,71 @@ impl App {
         });
     }
 
+    fn pack_key(pack: &modpacks::InstalledModpack) -> String {
+        format!("{}-{}", pack.slug, pack.minecraft_version)
+    }
+
+    /// The modpack profile that is selected, if the selection is a modpack that still exists.
+    fn active_pack(&self) -> Option<modpacks::InstalledModpack> {
+        let key = self.settings.active_pack.as_deref()?;
+        self.modpack_installed.iter().find(|p| Self::pack_key(p) == key).cloned()
+    }
+
+    /// The folder of the selected profile: worlds, resource packs and logs live here.
+    fn profile_dir(&self) -> PathBuf {
+        match self.active_pack() {
+            Some(p) => self.mc_dir.join("instances").join(format!("{}-{}", p.slug, p.minecraft_version.replace('.', "-"))),
+            None => game_dir(&self.mc_dir),
+        }
+    }
+
+    fn profile_game(&self) -> String {
+        self.active_pack().map(|p| p.minecraft_version).unwrap_or_else(|| self.target_game())
+    }
+
+    /// Switching is blocked while something is running or writing into a profile.
+    fn can_switch(&self) -> bool {
+        self.busy.is_none() && self.game_process.is_none() && self.mod_busy.is_none()
+            && self.resource_busy.is_none() && self.modpack_busy.is_none()
+    }
+
+    fn select_pack(&mut self, key: Option<String>) {
+        self.settings.active_pack = key;
+        if let Err(e) = settings::save(&self.settings) {
+            self.log.push(format!("Could not save your settings: {}", e));
+        }
+        self.reload_profile();
+    }
+
+    fn select_swift(&mut self, folder: &str) {
+        if let Err(e) = select_swift_profile(&self.mc_dir, folder) {
+            self.last_error = Some(e);
+            return;
+        }
+        self.select_pack(None);
+    }
+
+    fn reload_profile(&mut self) {
+        self.status = installed_status(&self.mc_dir);
+        if let Some(s) = &self.status {
+            self.selected = s.game_version.clone();
+        }
+        self.extras = mods::list_extras(&game_dir(&self.mc_dir));
+        self.resource_installed = resource_packs::list_installed(&self.profile_dir());
+        self.resource_hits.clear();
+        self.resource_game.clear();
+        self.mod_hits.clear();
+        self.mod_game.clear();
+        self.progress = 0.0;
+        self.last_error = None;
+        self.confirm_remove = false;
+    }
+
     fn start_launch(&mut self) {
+        if let Some(pack) = self.active_pack() {
+            self.start_modpack_launch(pack);
+            return;
+        }
         if self.busy.is_some() || self.status.is_none() {
             return;
         }
@@ -567,7 +640,7 @@ impl App {
                     self.resource_busy = None;
                     self.resource_activity = None;
                     if let Err(e) = result { self.resource_error = Some(e); }
-                    self.resource_installed = resource_packs::list_installed(&game_dir(&self.mc_dir));
+                    self.resource_installed = resource_packs::list_installed(&self.profile_dir());
                 }
                 Msg::ModpackHits { reset, game, result } => {
                     self.modpack_loading = false;
@@ -582,12 +655,22 @@ impl App {
                     self.modpack_activity = None;
                     if let Err(e) = result { self.modpack_error = Some(e); }
                     self.modpack_installed = modpacks::list_installed(&self.mc_dir);
+                    self.resource_installed = resource_packs::list_installed(&self.profile_dir());
                 }
                 Msg::ModpackDone { result } => {
                     self.modpack_busy = None;
                     self.modpack_activity = None;
-                    match result { Ok(_) => self.modpack_error = None, Err(e) => self.modpack_error = Some(e) }
                     self.modpack_installed = modpacks::list_installed(&self.mc_dir);
+                    match result {
+                        // A newly installed pack becomes the selected profile.
+                        Ok(pack) => {
+                            self.modpack_error = None;
+                            if self.can_switch() {
+                                self.select_pack(Some(Self::pack_key(&pack)));
+                            }
+                        }
+                        Err(e) => self.modpack_error = Some(e),
+                    }
                 }
                 Msg::ModIcon { slug, bytes } => {
                     if let Some(bytes) = bytes {
@@ -616,6 +699,7 @@ impl App {
                 Msg::Finished { what, result } => {
                     self.busy = None;
                     self.status = installed_status(&self.mc_dir);
+                    self.resource_installed = resource_packs::list_installed(&self.profile_dir());
                     self.extras = mods::list_extras(&game_dir(&self.mc_dir));
                     self.mod_game.clear(); // re-run the mod search for the new version
                     match result {
@@ -680,8 +764,8 @@ impl App {
         }
         if let Some(m) = ctx.input(|i| i.viewport().monitor_size) {
             self.sized = true;
-            let w = (m.x * 0.92).clamp(360.0, 980.0);
-            let h = (m.y * 0.86).clamp(400.0, 620.0);
+            let w = (m.x * 0.9).clamp(900.0, 1672.0).min(m.y * 0.86 * design::DESIGN.x / design::DESIGN.y);
+            let h = w * design::DESIGN.y / design::DESIGN.x;
             ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(w, h)));
         }
     }
@@ -691,7 +775,7 @@ impl App {
 
 fn setup_style(ctx: &egui::Context) {
     let mut v = egui::Visuals::dark();
-    v.panel_fill = Color32::from_rgb(13, 10, 26);
+    v.panel_fill = Color32::from_rgb(23, 21, 34);
     v.window_fill = Color32::from_rgb(20, 15, 35);
     v.extreme_bg_color = Color32::from_rgb(8, 6, 18);
     v.faint_bg_color = Color32::from_rgb(34, 26, 58);
@@ -811,140 +895,6 @@ fn mb(bytes: u64) -> String {
 // -------------------------------------------------------------------- pages
 
 impl App {
-    fn header(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("ϟ").size(28.0).strong().color(ACCENT));
-            ui.vertical(|ui| {
-                ui.label(RichText::new("Swift Launcher").size(20.0).strong().color(TEXT));
-                ui.label(RichText::new("MINECRAFT PERFORMANCE CLIENT").size(9.0).color(MUTED));
-            });
-            ui.add_space(24.0);
-            if tab(ui, "Home", self.page == Page::Home, false) { self.page = Page::Home; }
-            if tab(ui, "Explore", self.page == Page::Mods, false) { self.page = Page::Mods; }
-            if tab(ui, "Settings", self.page == Page::Settings, self.update_available()) { self.page = Page::Settings; }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let account = if self.offline_username.trim().is_empty() { "Account" } else { self.offline_username.trim() };
-                if ui.button(RichText::new(format!("◉  {}  ▾", account)).color(TEXT)).clicked() {
-                    self.profiles_open = true;
-                }
-            });
-        });
-    }
-
-    /// Left navigation used on wide windows.
-    fn sidebar(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(18.0);
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("ϟ").size(34.0).strong().color(ACCENT));
-            ui.vertical(|ui| {
-                ui.label(RichText::new("Swift").size(21.0).strong().color(TEXT));
-                ui.label(RichText::new("Launcher").size(14.0).color(MUTED));
-            });
-        });
-        ui.add_space(30.0);
-        let badge = self.update_available();
-        for (page, name, glyph) in [(Page::Home, "Home", "⌂"), (Page::Mods, "Explore", "◈"), (Page::Settings, "Settings", "⚙")] {
-            let selected = self.page == page;
-            let fill = if selected { Color32::from_rgb(48, 36, 91) } else { Color32::TRANSPARENT };
-            let color = if selected { TEXT } else { MUTED };
-            let response = ui.add_sized([ui.available_width(), 48.0],
-                egui::Button::new(RichText::new(format!("{}   {}", glyph, name)).size(15.0).color(color))
-                    .fill(fill).stroke(egui::Stroke::NONE).corner_radius(12));
-            if response.clicked() { self.page = page; }
-            if page == Page::Settings && badge { ui.label(RichText::new("Update available").size(10.0).color(ACCENT)); }
-            ui.add_space(5.0);
-        }
-        ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-            ui.label(RichText::new(format!("v{}", APP_VERSION)).size(11.0).color(MUTED));
-        });
-    }
-
-    fn hero(&mut self, ui: &mut egui::Ui) {
-        let rect = ui.max_rect();
-        let mut mesh = egui::Mesh::default();
-        let (top, bottom) = (Color32::from_rgb(35, 25, 72), Color32::from_rgb(13, 11, 25));
-        let i = mesh.vertices.len() as u32;
-        for (pos, col) in [(rect.left_top(), top), (rect.right_top(), Color32::from_rgb(27, 20, 56)), (rect.right_bottom(), bottom), (rect.left_bottom(), bottom)] {
-            mesh.vertices.push(egui::epaint::Vertex { pos, uv: egui::epaint::WHITE_UV, color: col });
-        }
-        mesh.indices.extend([i, i + 1, i + 2, i, i + 2, i + 3]);
-        ui.painter().add(mesh);
-        // Layered pixel terrain and a softly animated violet atmosphere.
-        let time = ui.input(|i| i.time) as f32;
-        if self.game_process.is_none() {
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(40));
-        }
-        let painter = ui.painter();
-        let block = (rect.width() / 30.0).clamp(16.0, 34.0);
-        for layer in 0..3 {
-            let base_y = rect.top() + rect.height() * (0.72 + layer as f32 * 0.075);
-            for n in 0..32 {
-                let x = rect.left() + n as f32 * (rect.width() / 31.0);
-                let wave = ((n as f32 * 1.45 + layer as f32 * 2.0).sin() * 0.5 + 0.5) * rect.height() * 0.09;
-                let height = block * (1.0 + ((n * 7 + layer * 3) % 5) as f32 * 0.65) + wave;
-                let shade = layer as u8 * 5;
-                let color = Color32::from_rgb(19 + shade, 13 + shade, 39 + shade * 2);
-                let terrain = egui::Rect::from_min_size(
-                    egui::pos2(x, base_y - height),
-                    egui::vec2(block + 2.0, height + rect.height() * 0.4),
-                );
-                painter.rect_filled(terrain, 1, color);
-                if layer == 0 && n % 3 == 0 {
-                    let crown = egui::Rect::from_min_size(
-                        egui::pos2(x - block * 0.2, base_y - height - block * 0.55),
-                        egui::vec2(block * 1.4, block * 0.72),
-                    );
-                    painter.rect_filled(crown, 2, Color32::from_rgb(47, 30, 91));
-                }
-            }
-        }
-        for n in 0..28 {
-            let seed = n as f32;
-            let x = rect.left() + ((seed * 0.618).fract()) * rect.width();
-            let y = rect.top() + ((seed * 0.371 + time * 0.012).fract()) * rect.height() * 0.62;
-            let pulse = 0.18 + ((time * 0.8 + seed).sin() * 0.5 + 0.5) * 0.42;
-            let size = 1.5 + (seed % 3.0);
-            painter.circle_filled(egui::pos2(x, y), size, ACCENT.linear_multiply(pulse));
-        }
-        for (fx, fy, sz, alpha) in [
-            (0.76, 0.20, 150.0, 0.08),
-            (0.88, 0.38, 86.0, 0.06),
-            (0.56, 0.29, 58.0, 0.05),
-        ] {
-            let drift = (time * 0.35 + fx * 8.0).sin() * 5.0;
-            let center = egui::pos2(
-                rect.left() + rect.width() * fx + drift,
-                rect.top() + rect.height() * fy,
-            );
-            let r = egui::Rect::from_center_size(center, egui::vec2(sz, sz));
-            painter.rect_filled(r, 8, ACCENT.linear_multiply(alpha));
-        }
-
-        egui::Frame::new().inner_margin(egui::Margin::same(22)).show(ui, |ui| {
-            ui.set_min_size(egui::vec2(ui.available_width(), 340.0));
-            ui.add_space(18.0);
-            ui.label(RichText::new("SWIFT  /  PERFORMANCE LAUNCHER").size(11.0).strong().color(ACCENT));
-            ui.label(RichText::new("Your game.\nYour pace.").size(34.0).strong().color(TEXT));
-            ui.label(RichText::new("A cleaner way to install, manage, and launch Minecraft.").size(14.0).color(MUTED));
-            ui.add_space(18.0);
-            self.home_top(ui);
-            ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
-                ui.scope(|ui| {
-                    ui.set_max_width(380.0);
-                    self.action_bar(ui);
-                });
-                ui.add_space(6.0);
-                let sub = match &self.status {
-                    Some(s) => format!("Installed  -  {} mods  -  Fabric + Sodium", s.mod_files.len()),
-                    None => "Not installed yet  -  Fabric + Sodium".to_string(),
-                };
-                ui.label(RichText::new(sub).size(14.0).color(MUTED));
-                let title = if self.selected.is_empty() { "Swift".to_string() } else { format!("{}-Swift", self.selected) };
-                ui.label(RichText::new(title).size(40.0).strong().color(TEXT));
-            });
-        });
-    }
-
     fn notice_banner(&mut self, ui: &mut egui::Ui) {
         let mut dismiss = false;
         if let Some(n) = &self.notice {
@@ -1043,80 +993,6 @@ impl App {
         }
     }
 
-    fn home(&mut self, ui: &mut egui::Ui) {
-        self.hero(ui);
-        ui.add_space(14.0);
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("YOUR PROFILES").size(12.0).strong().color(MUTED));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.small_button(RichText::new("Manage profiles →").color(ACCENT)).clicked() { self.profiles_open = true; }
-            });
-        });
-        ui.add_space(8.0);
-        let installed_packs = self.modpack_installed.clone();
-        egui::Grid::new("swift_profile_cards").num_columns(2).spacing([12.0, 10.0]).show(ui, |ui| {
-            let mut columns = 0usize;
-            card(ui, None, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("ϟ").size(27.0).strong().color(ACCENT));
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new("Swift Fabric Profile").strong().color(TEXT));
-                        let detail = self.status.as_ref().map(|s| format!("Minecraft {} · Fabric", s.game_version)).unwrap_or_else(|| "Not installed".into());
-                        ui.label(RichText::new(detail).small().color(MUTED));
-                    });
-                });
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    if ui.small_button("Explore").clicked() { self.page = Page::Mods; self.download_tab = DownloadTab::Mods; }
-                    if ui.small_button("Settings").clicked() { self.page = Page::Settings; }
-                });
-            });
-            columns += 1;
-            for pack in &installed_packs {
-                card(ui, None, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("▦").size(26.0).color(ACCENT));
-                        ui.vertical(|ui| {
-                            ui.label(RichText::new(&pack.title).strong().color(TEXT));
-                            ui.label(RichText::new(format!("Minecraft {} · {}", pack.minecraft_version, pack.loader)).small().color(MUTED));
-                        });
-                    });
-                    ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        if ui.small_button("Explore").clicked() { self.page = Page::Mods; self.download_tab = DownloadTab::Modpacks; }
-                        if ui.small_button("Settings").clicked() { self.page = Page::Settings; }
-                    });
-                });
-                columns += 1;
-                if columns % 2 == 0 { ui.end_row(); }
-            }
-            if installed_packs.is_empty() {
-                card(ui, None, |ui| {
-                    ui.label(RichText::new("No additional profiles yet").strong().color(TEXT));
-                    ui.label(RichText::new("Explore Modrinth modpacks to add another profile.").small().color(MUTED));
-                    if ui.small_button("Explore Modpacks").clicked() { self.page = Page::Mods; self.download_tab = DownloadTab::Modpacks; }
-                });
-                columns += 1;
-            }
-            if columns % 2 != 0 { ui.end_row(); }
-        });
-        if self.status.is_none() { ui.add_space(10.0); self.home_body(ui); }
-    }
-
-    fn home_top(&mut self, ui: &mut egui::Ui) {
-        self.notice_banner(ui);
-        self.update_banner(ui);
-
-
-        if !self.launcher_found() {
-            card(ui, None, |ui| {
-                ui.label(RichText::new("Minecraft Launcher not set up yet").color(WARN));
-                ui.label("Open the official Minecraft Launcher once and sign in, close it, then press Install.");
-                ui.label(RichText::new(self.mc_dir.display().to_string()).color(MUTED).small());
-            });
-        }
-    }
-
     fn home_body(&mut self, ui: &mut egui::Ui) {
         let busy = self.busy.is_some();
         let mut retry = false;
@@ -1210,11 +1086,11 @@ impl App {
 
         ui.horizontal_wrapped(|ui| {
             if ui.add_enabled(!busy, egui::Button::new("Open game folder")).clicked() {
-                open_path(&game_dir(&self.mc_dir));
+                open_path(&self.profile_dir());
             }
             let text = if self.confirm_remove { "Click again to confirm" } else { "Remove Swift" };
             let color = if self.confirm_remove { BAD } else { TEXT };
-            let resp = ui.add_enabled(!busy && (self.status.is_some() || self.confirm_remove), egui::Button::new(RichText::new(text).color(color)));
+            let resp = ui.add_enabled(!busy && self.active_pack().is_none() && self.game_process.is_none() && (self.status.is_some() || self.confirm_remove), egui::Button::new(RichText::new(text).color(color)));
             if resp.clicked() {
                 if self.confirm_remove {
                     self.start_remove();
@@ -1227,42 +1103,6 @@ impl App {
                 self.confirm_remove = false;
             }
         });
-    }
-
-    /// Pinned at the bottom of the Home page so Install is always reachable on short screens.
-    fn action_bar(&mut self, ui: &mut egui::Ui) {
-        let busy = self.busy.is_some();
-        if busy || self.progress > 0.0 { ui.add(egui::ProgressBar::new(self.progress).fill(ACCENT).show_percentage()); }
-        if self.status.is_none() {
-            let ready = matches!(self.versions, Versions::Ready(_)) && !self.selected.is_empty();
-            let install = primary_button(if busy { "Installing..." } else { "Install Swift" }).min_size(egui::vec2(ui.available_width(), 48.0));
-            if ui.add_enabled(ready && !busy, install).clicked() { self.start_install(); }
-        } else {
-            let running = self.game_process.is_some();
-            let label = if self.busy == Some(Task::Launch) { "Starting Minecraft..." } else if running { "STOP" } else { "▶  PLAY" };
-            let launch = egui::Button::new(RichText::new(label).size(21.0).strong().color(Color32::WHITE))
-                .fill(if running { BAD } else { ACCENT }).corner_radius(14).min_size(egui::vec2(ui.available_width(), 54.0));
-            if ui.add_enabled(!busy, launch).clicked() {
-                if running { self.confirm_stop = true; } else { self.start_launch(); }
-            }
-            ui.add_space(5.0);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("or explore other profiles and modpacks").size(11.5).color(MUTED));
-                if ui.small_button(RichText::new("Explore →").color(ACCENT)).clicked() { self.page = Page::Mods; }
-            });
-        }
-        if self.confirm_stop {
-            card(ui, Some("Stop Minecraft?"), |ui| {
-                ui.label(RichText::new("Force-stopping can interrupt saving and may lose unsaved world progress. Close Minecraft normally if possible.").color(WARN).small());
-                ui.horizontal(|ui| {
-                    if ui.button("Cancel").clicked() { self.confirm_stop = false; }
-                    if ui.add(egui::Button::new("Stop anyway").fill(BAD)).clicked() { self.stop_game(); }
-                });
-            });
-        }
-        if self.busy == Some(Task::Launch) { ui.horizontal(|ui| { ui.spinner(); ui.label(RichText::new("Starting Minecraft...").color(MUTED).small()); }); }
-        else if self.game_process.is_some() { ui.label(RichText::new("Minecraft is running.").color(ACCENT).small()); }
-        if let Some(e) = &self.last_error { ui.label(RichText::new(e).color(BAD).small()); }
     }
 
     fn mods_page(&mut self, ui: &mut egui::Ui) {
@@ -1290,6 +1130,9 @@ impl App {
             ui.label(RichText::new("Waiting for the Minecraft version list...").color(MUTED));
             return;
         }
+        if self.active_pack().is_some() {
+            ui.label(RichText::new(format!("Mods added here go to your Swift {} profile, not to the selected modpack.", game)).color(WARN).small());
+        }
         ui.label(RichText::new(format!("Browse compatible Fabric mods for Minecraft {}.", game)).color(MUTED).small());
         ui.add_space(8.0);
         let mut search = false;
@@ -1297,8 +1140,8 @@ impl App {
             let w = (ui.available_width() - 280.0).max(120.0);
             let r = ui.add(egui::TextEdit::singleline(&mut self.mod_query).hint_text("Search Modrinth mods...").desired_width(w));
             if (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) { search = true; }
-            ui.add_enabled(false, egui::Button::new(RichText::new("Fabric  ▾").color(TEXT)).fill(SURFACE).stroke(egui::Stroke::new(1.0, BORDER)));
-            ui.add_enabled(false, egui::Button::new(RichText::new("Modrinth  ▾").color(TEXT)).fill(SURFACE).stroke(egui::Stroke::new(1.0, BORDER)));
+            ui.add_enabled(false, egui::Button::new(RichText::new("Fabric").color(TEXT)).fill(SURFACE).stroke(egui::Stroke::new(1.0, BORDER)));
+            ui.add_enabled(false, egui::Button::new(RichText::new("Modrinth").color(TEXT)).fill(SURFACE).stroke(egui::Stroke::new(1.0, BORDER)));
             if tab(ui, "Installed", self.show_installed_only, !self.extras.is_empty()) { self.show_installed_only = !self.show_installed_only; }
             if ui.add_enabled(!self.mod_loading, primary_button("Search")).clicked() { search = true; }
         });
@@ -1446,6 +1289,9 @@ impl App {
 
     fn start_modpack_launch(&mut self, pack: modpacks::InstalledModpack) {
         if self.busy.is_some() || self.game_process.is_some() { return; }
+        if self.can_switch() {
+            self.select_pack(Some(Self::pack_key(&pack)));
+        }
         let username = self.offline_username.clone();
         let ram = self.ram;
         self.remember_choices();
@@ -1549,7 +1395,7 @@ impl App {
     }
 
     fn start_resource_search(&mut self, reset: bool) {
-        let game = self.target_game();
+        let game = self.profile_game();
         if game.is_empty() || self.resource_loading { return; }
         self.resource_loading = true;
         self.resource_error = None;
@@ -1564,11 +1410,11 @@ impl App {
     }
 
     fn start_resource_install(&mut self, slug: String, title: String) {
-        let game = self.target_game();
+        let game = self.profile_game();
         if self.resource_busy.is_some() || game.is_empty() { return; }
         self.resource_busy = Some(slug.clone());
         self.resource_error = None;
-        let dir = game_dir(&self.mc_dir);
+        let dir = self.profile_dir();
         self.resource_activity = Some(format!("Preparing {}...", title));
         let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
         thread::spawn(move || {
@@ -1583,7 +1429,7 @@ impl App {
     fn start_resource_remove(&mut self, slug: String) {
         if self.resource_busy.is_some() { return; }
         self.resource_busy = Some(slug.clone());
-        let dir = game_dir(&self.mc_dir);
+        let dir = self.profile_dir();
         let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
         thread::spawn(move || {
             let result = resource_packs::remove(&dir, &slug).map(|_| None);
@@ -1596,7 +1442,7 @@ impl App {
         let mut wanted: Vec<(String, String)> = self.resource_hits.iter().map(|h| (h.slug.clone(), h.icon_url.clone())).collect();
         wanted.extend(self.resource_installed.iter().map(|p| (p.slug.clone(), String::new())));
         self.load_icons(wanted);
-        let game = self.target_game();
+        let game = self.profile_game();
         ui.label(RichText::new("Resource Packs").size(22.0).color(TEXT));
         ui.label(RichText::new("Find and install compatible resource packs from Modrinth.").color(MUTED).small());
         if game.is_empty() {
@@ -1816,13 +1662,13 @@ impl App {
         if !self.profiles_open { return; }
         let mut open = self.profiles_open;
         let mut save_offline = false;
-        egui::Window::new("Profiles")
+        egui::Window::new("Account")
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
             .default_width(360.0)
             .show(ctx, |ui| {
-                ui.label(RichText::new("Choose a Minecraft profile.").color(MUTED));
+                ui.label(RichText::new("Choose how you sign in.").color(MUTED));
                 ui.label(RichText::new("Only offline profiles are available right now. Online sign-in will be enabled after the OAuth apps are registered.").color(MUTED).small());
                 ui.add_space(8.0);
                 ui.add_enabled(false, egui::Button::new("Continue with Microsoft").fill(ACCENT));
@@ -1852,22 +1698,36 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         self.fit_window(&ctx);
         if self.page == Page::Mods { self.ensure_mods(); }
-        let bar_frame = egui::Frame::new()
-            .fill(BG)
-            .inner_margin(egui::Margin::symmetric(22, 10))
-            .stroke(egui::Stroke::new(1.0, BORDER));
-        egui::Panel::top("header").frame(bar_frame).show(ui, |ui| self.header(ui));
+        let size = ui.max_rect().size();
+        let k = (size.x / design::DESIGN.x).min(size.y / design::DESIGN.y).max(0.55);
+        egui::Panel::left("sidebar")
+            .exact_size(design::SIDEBAR * k)
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(egui::Frame::NONE)
+            .show(ui, |ui| self.design_sidebar(ui, k));
+        let home = self.page == Page::Home;
+        let margin = if home { egui::Margin::ZERO } else { egui::Margin::symmetric(28, 18) };
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::symmetric(22, 12)))
+            .frame(egui::Frame::new().fill(BG).inner_margin(margin))
             .show(ui, |ui| {
+                if home {
+                    self.design_home(ui, k);
+                    return;
+                }
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                    ui.set_max_width(ui.available_width().min(1250.0));
+                    ui.set_max_width(ui.available_width().min(1100.0));
+                    self.notice_banner(ui);
+                    self.update_banner(ui);
                     match self.page {
-                        Page::Home => self.home(ui),
+                        Page::Home => {}
+                        Page::Profiles => self.profiles_page(ui),
                         Page::Mods => self.mods_page(ui),
                         Page::Settings => self.settings_page(ui),
+                        Page::About => self.about_page(ui),
                     }
                 });
+                self.design_stop_dialog(ui.ctx());
             });
         self.profiles_window(&ctx);
     }
@@ -1887,8 +1747,8 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Swift Launcher")
-            .with_inner_size([960.0, 600.0])
-            .with_min_inner_size([340.0, 360.0]),
+            .with_inner_size([1280.0, 720.0])
+            .with_min_inner_size([900.0, 560.0]),
         ..Default::default()
     };
     eframe::run_native("Swift Launcher", options, Box::new(|cc| Ok(Box::new(App::new(cc)))))

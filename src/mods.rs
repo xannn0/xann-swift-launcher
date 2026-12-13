@@ -129,7 +129,7 @@ fn save_extras(game_dir: &Path, list: &[Extra]) -> Res<()> {
 /// Files that must stay: Swift's own mods plus every other extra.
 fn kept_files(game_dir: &Path, except_slug: &str) -> HashSet<String> {
     let mut keep: HashSet<String> = list_extras(game_dir).into_iter().filter(|e| e.slug != except_slug).flat_map(|e| e.files).collect();
-    if let Some(s) = installed_status(game_dir.parent().unwrap_or(game_dir)) {
+    if let Some(s) = status_in(game_dir) {
         keep.extend(s.mod_files);
     }
     keep
