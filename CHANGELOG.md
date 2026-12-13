@@ -6,8 +6,10 @@
 - Renamed the Mods navigation area to Downloads and added separate Mods, Resource Packs, and Modpacks sections.
 - Added Modrinth resource-pack search, compatible-version filtering, installation, and removal.
 - Added Modrinth modpack search and .mrpack installation with support for Fabric, Quilt, Forge, and NeoForge, plus isolated modpack instances.
-- Added Minecraft process tracking and Play/Stop controls so the launcher can detect when the game exits and stop the launched process.
-- Added a button that opens Microsoft's official sign-in website in the external browser. This is a browser shortcut only; Microsoft OAuth and Minecraft account linking are not included in this release. Minecraft launching continues to use the launcher's local/offline identity.
+- Added Play/Stop controls, with a warning before force-stopping Minecraft. The home animation pauses while the game runs.
+- Fixed the memory setting, which was not being passed to Minecraft.
+- Your player name and memory choice are now remembered.
+- Modpacks can be removed, with a confirmation because their worlds are deleted too.
 
 ## 1.3.0
 
