@@ -66,6 +66,17 @@ jobs:
           & $iscc "/DAppVersion=$env:APP_VERSION" "installer/SwiftLauncher.iss"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (!(Test-Path "dist/Swift-Launcher-Setup-$env:APP_VERSION.exe")) { throw "Installer output was not created." }
+          # The downloadable ZIP intentionally contains exactly one file: the Windows installer.
+          Compress-Archive -LiteralPath "dist/Swift-Launcher-Setup-$env:APP_VERSION.exe" -DestinationPath "dist/Swift-Launcher-Windows-Installer.zip" -Force
+          $zip = [System.IO.Compression.ZipFile]::OpenRead("dist/Swift-Launcher-Windows-Installer.zip")
+          try {
+            $entries = @($zip.Entries | Where-Object { -not $_.FullName.EndsWith("/") })
+            if ($entries.Count -ne 1 -or $entries[0].Name -ne "Swift-Launcher-Setup-$env:APP_VERSION.exe") {
+              throw "Installer ZIP must contain only the Swift Launcher setup executable."
+            }
+          } finally {
+            $zip.Dispose()
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: swift-launcher-windows-x64
@@ -120,6 +131,7 @@ jobs:
           body_path: release-notes.md
           files: |
             dist/Swift-Launcher-Setup-*.exe
+            dist/Swift-Launcher-Windows-Installer.zip
             dist/swift-launcher-windows-x64.exe
             dist/swift-launcher-cli-windows-x64.exe
             dist/SHA256SUMS.txt
