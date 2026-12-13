@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.5.0
+
+- Added a Profiles window for managing the local offline player profile and saving the player name.
+- Added real download progress based on bytes received instead of an animated placeholder for mods and dependencies.
+- Added download activity and progress reporting for resource packs and modpacks.
+- Streamed downloads in bounded chunks, enforced download-size limits, checked declared content lengths, and retained checksum verification before installing files.
+- Microsoft and Ely.by sign-in remain unavailable; the Profiles window clearly explains that online authentication requires registered OAuth applications.
+
 ## 1.4.1
 
 - Fixed buttons being cut off on the Downloads page in smaller windows.
