@@ -1,6 +1,6 @@
 [package]
 name = "swift-launcher"
-version = "1.3.0"
+version = "1.7.0"
 edition = "2021"
 description = "Swift Launcher - one-step FPS profile installer for the official Minecraft Launcher"
 
