@@ -1773,6 +1773,37 @@ impl App {
             UpdAction::None => {}
         }
     }
+    fn profiles_window(&mut self, ctx: &egui::Context) {
+        if !self.profiles_open { return; }
+        let mut open = self.profiles_open;
+        let mut save_offline = false;
+        egui::Window::new("Profiles")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(360.0)
+            .show(ctx, |ui| {
+                ui.label(RichText::new("Choose how to sign in to Swift Launcher.").color(MUTED));
+                ui.add_space(8.0);
+                ui.add_enabled(false, egui::Button::new("Continue with Microsoft").fill(ACCENT));
+                ui.label(RichText::new("Microsoft sign-in needs Swift Launcher’s registered application ID before it can be enabled.").color(WARN).small());
+                ui.add_space(8.0);
+                ui.add_enabled(false, egui::Button::new("Sign in with Ely.by"));
+                ui.label(RichText::new("Ely.by sign-in also needs its own OAuth application registration.").color(MUTED).small());
+                ui.separator();
+                ui.label(RichText::new("Offline profile").strong().color(TEXT));
+                ui.label(RichText::new("Works without an online account.").color(MUTED).small());
+                ui.text_edit_singleline(&mut self.offline_username);
+                if ui.button("Save offline profile").clicked() { save_offline = true; }
+            });
+        self.profiles_open = open;
+        if save_offline {
+            self.remember_choices();
+            self.notice = Some(Notice { good: true, text: format!("Offline profile saved as {}.", self.offline_username) });
+            self.profiles_open = false;
+        }
+    }
+
 }
 
 impl eframe::App for App {
@@ -1830,37 +1861,6 @@ impl eframe::App for App {
             });
         });
         self.profiles_window(&ctx);
-    }
-
-    fn profiles_window(&mut self, ctx: &egui::Context) {
-        if !self.profiles_open { return; }
-        let mut open = self.profiles_open;
-        let mut save_offline = false;
-        egui::Window::new("Profiles")
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .default_width(360.0)
-            .show(ctx, |ui| {
-                ui.label(RichText::new("Choose how to sign in to Swift Launcher.").color(MUTED));
-                ui.add_space(8.0);
-                ui.add_enabled(false, egui::Button::new("Continue with Microsoft").fill(ACCENT));
-                ui.label(RichText::new("Microsoft sign-in needs Swift Launcher’s registered application ID before it can be enabled.").color(WARN).small());
-                ui.add_space(8.0);
-                ui.add_enabled(false, egui::Button::new("Sign in with Ely.by"));
-                ui.label(RichText::new("Ely.by sign-in also needs its own OAuth application registration.").color(MUTED).small());
-                ui.separator();
-                ui.label(RichText::new("Offline profile").strong().color(TEXT));
-                ui.label(RichText::new("Works without an online account.").color(MUTED).small());
-                ui.text_edit_singleline(&mut self.offline_username);
-                if ui.button("Save offline profile").clicked() { save_offline = true; }
-            });
-        self.profiles_open = open;
-        if save_offline {
-            self.remember_choices();
-            self.notice = Some(Notice { good: true, text: format!("Offline profile saved as {}.", self.offline_username) });
-            self.profiles_open = false;
-        }
     }
 }
 
