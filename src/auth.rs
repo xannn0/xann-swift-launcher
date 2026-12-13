@@ -1,10 +1,10 @@
 //! Browser-based Microsoft account sign-in for Minecraft Java.
- //!
- //! Uses the PKCE flow from mc-launcher-core. Tokens are deliberately kept in
- //! memory only in this first implementation; nothing secret is written to disk.
+//!
+//! Uses the PKCE flow from mc-launcher-core. Tokens are deliberately kept in
+//! memory only in this first implementation; nothing secret is written to disk.
 
 use mc_launcher_core::auth::microsoft_account::{
-    complete_login, get_secure_login_data, parse_auth_code_url,
+    complete_login, get_secure_login_data,
 };
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
@@ -74,16 +74,7 @@ pub fn sign_in() -> Result<MicrosoftAccount, String> {
                     continue;
                 }
 
-                let callback_url = format!("http://localhost:{}{}", port, target);
-                if callback_url.contains("error=") {
-                    let _ = browser_response(
-                        &mut stream,
-                        "Microsoft sign-in was not completed. You can close this tab and return to Swift Launcher.",
-                    );
-                    return Err("Microsoft sign-in was cancelled or denied.".into());
-                }
-
-                match parse_auth_code_url(&callback_url, Some(expected_state.clone())) {
+                match parse_callback_target(target, &expected_state) {
                     Ok(code) => {
                         browser_response(
                             &mut stream,
@@ -91,6 +82,13 @@ pub fn sign_in() -> Result<MicrosoftAccount, String> {
                         )
                         .map_err(|e| format!("Could not finish the browser sign-in response: {}", e))?;
                         break code;
+                    }
+                    Err(error) if error.starts_with("Microsoft sign-in was not completed") => {
+                        let _ = browser_response(
+                            &mut stream,
+                            "Microsoft sign-in was not completed. You can close this tab and return to Swift Launcher.",
+                        );
+                        return Err(error);
                     }
                     Err(_) => {
                         // Ignore unrelated local requests (for example a browser favicon request).
@@ -140,6 +138,90 @@ pub fn sign_in() -> Result<MicrosoftAccount, String> {
         uuid: result.id,
         access_token: result.access_token,
     })
+}
+
+fn parse_callback_target(target: &str, expected_state: &str) -> Result<String, String> {
+    let (path, query) = target.split_once('?')
+        .ok_or_else(|| "Missing sign-in query string.".to_string())?;
+    if path != "/" {
+        return Err("Unexpected local callback path.".into());
+    }
+
+    let mut code: Option<String> = None;
+    let mut state: Option<String> = None;
+    let mut oauth_error: Option<String> = None;
+    for pair in query.split('&') {
+        let Some((key, value)) = pair.split_once('=') else { continue };
+        let key = decode_query_component(key)?;
+        let value = decode_query_component(value)?;
+        match key.as_str() {
+            "code" => {
+                if code.replace(value).is_some() {
+                    return Err("Duplicate authorization code in callback.".into());
+                }
+            }
+            "state" => {
+                if state.replace(value).is_some() {
+                    return Err("Duplicate state in callback.".into());
+                }
+            }
+            "error" => {
+                if oauth_error.replace(value).is_some() {
+                    return Err("Duplicate OAuth error in callback.".into());
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if state.as_deref() != Some(expected_state) {
+        return Err("Microsoft sign-in state did not match.".into());
+    }
+    if let Some(error) = oauth_error {
+        return Err(format!("Microsoft sign-in was not completed ({})", error));
+    }
+    code.filter(|value| !value.is_empty())
+        .ok_or_else(|| "Microsoft callback did not include an authorization code.".into())
+}
+
+fn decode_query_component(input: &str) -> Result<String, String> {
+    let bytes = input.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'+' => {
+                decoded.push(b' ');
+                index += 1;
+            }
+            b'%' => {
+                if index + 2 >= bytes.len() {
+                    return Err("Invalid percent-encoding in Microsoft callback.".into());
+                }
+                let high = hex_value(bytes[index + 1])
+                    .ok_or_else(|| "Invalid percent-encoding in Microsoft callback.".to_string())?;
+                let low = hex_value(bytes[index + 2])
+                    .ok_or_else(|| "Invalid percent-encoding in Microsoft callback.".to_string())?;
+                decoded.push((high << 4) | low);
+                index += 3;
+            }
+            byte => {
+                decoded.push(byte);
+                index += 1;
+            }
+        }
+    }
+    String::from_utf8(decoded)
+        .map_err(|_| "Microsoft callback contained invalid UTF-8.".into())
+}
+
+fn hex_value(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
 }
 
 fn browser_response(stream: &mut TcpStream, message: &str) -> std::io::Result<()> {
