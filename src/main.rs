@@ -35,6 +35,8 @@ enum Msg {
     ModDone { result: Res<Option<Extra>> },
     ModActivity(String),
     ModIcon { slug: String, bytes: Option<Vec<u8>> },
+    ResourceHits { reset: bool, game: String, result: Res<(Vec<resource_packs::ResourcePack>, u32)> },
+    ResourceDone { result: Res<Option<resource_packs::InstalledPack>> },
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -50,6 +52,9 @@ enum Page {
     Mods,
     Settings,
 }
+
+#[derive(Clone, Copy, PartialEq)]
+enum DownloadTab { Mods, ResourcePacks }
 
 enum Versions {
     Loading,
@@ -115,6 +120,15 @@ struct App {
     mod_icons: HashMap<String, egui::TextureHandle>,
     mod_icon_loading: HashSet<String>,
     extras: Vec<Extra>,
+    download_tab: DownloadTab,
+    resource_query: String,
+    resource_hits: Vec<resource_packs::ResourcePack>,
+    resource_total: u32,
+    resource_game: String,
+    resource_loading: bool,
+    resource_error: Option<String>,
+    resource_busy: Option<String>,
+    resource_installed: Vec<resource_packs::InstalledPack>,
     // updates
     settings: Settings,
     upd: Upd,
@@ -179,6 +193,15 @@ impl App {
             mod_icons: HashMap::new(),
             mod_icon_loading: HashSet::new(),
             extras: Vec::new(),
+            download_tab: DownloadTab::Mods,
+            resource_query: String::new(),
+            resource_hits: Vec::new(),
+            resource_total: 0,
+            resource_game: String::new(),
+            resource_loading: false,
+            resource_error: None,
+            resource_busy: None,
+            resource_installed: Vec::new(),
             can_update: update::self_exe().and_then(|p| update::check_writable(&p)),
             upd: Upd::Idle,
             latest: None,
@@ -191,6 +214,7 @@ impl App {
             ctx: cc.egui_ctx.clone(),
         };
         app.extras = mods::list_extras(&game_dir(&app.mc_dir));
+        app.resource_installed = resource_packs::list_installed(&game_dir(&app.mc_dir));
         app.load_versions();
         if app.settings.check_on_startup {
             app.start_check();
@@ -470,6 +494,18 @@ impl App {
                     self.extras = mods::list_extras(&game_dir(&self.mc_dir));
                 }
                 Msg::ModActivity(message) => self.mod_activity = Some(message),
+                Msg::ResourceHits { reset, game, result } => {
+                    self.resource_loading = false;
+                    match result {
+                        Ok((hits, total)) => { if reset { self.resource_hits.clear(); } self.resource_hits.extend(hits); self.resource_total = total; self.resource_game = game; }
+                        Err(e) => { self.resource_game = game; self.resource_error = Some(e); }
+                    }
+                }
+                Msg::ResourceDone { result } => {
+                    self.resource_busy = None;
+                    if let Err(e) = result { self.resource_error = Some(e); }
+                    self.resource_installed = resource_packs::list_installed(&game_dir(&self.mc_dir));
+                }
                 Msg::ModIcon { slug, bytes } => {
                     self.mod_icon_loading.remove(&slug);
                     if let Some(bytes) = bytes {
@@ -1077,6 +1113,12 @@ impl App {
     }
 
     fn mods_page(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            if ui.selectable_label(self.download_tab == DownloadTab::Mods, "Mods").clicked() { self.download_tab = DownloadTab::Mods; }
+            if ui.selectable_label(self.download_tab == DownloadTab::ResourcePacks, "Resource Packs").clicked() { self.download_tab = DownloadTab::ResourcePacks; }
+        });
+        ui.separator();
+        if self.download_tab == DownloadTab::ResourcePacks { self.resource_packs_page(ui); return; }
         self.ensure_mod_icons();
         let game = self.target_game();
         ui.label(RichText::new("Downloads").size(22.0).color(TEXT));
