@@ -671,7 +671,7 @@ impl App {
                 if tab(ui, "Settings", self.page == Page::Settings, badge) {
                     self.page = Page::Settings;
                 }
-                if tab(ui, "Mods", self.page == Page::Mods, false) {
+                if tab(ui, "Downloads", self.page == Page::Mods, false) {
                     self.page = Page::Mods;
                 }
                 if tab(ui, "Home", self.page == Page::Home, false) {
@@ -688,7 +688,7 @@ impl App {
             ui.label(RichText::new("S").size(30.0).strong().color(ACCENT));
             ui.add_space(14.0);
             let badge = self.update_available();
-            for (page, name) in [(Page::Home, "PLAY"), (Page::Mods, "MODS"), (Page::Settings, "SETTINGS")] {
+            for (page, name) in [(Page::Home, "PLAY"), (Page::Mods, "DOWNLOADS"), (Page::Settings, "SETTINGS")] {
                 let selected = self.page == page;
                 let (rect, resp) = ui.allocate_exact_size(egui::vec2(72.0, 64.0), egui::Sense::click());
                 let p = ui.painter();
@@ -1076,7 +1076,8 @@ impl App {
     fn mods_page(&mut self, ui: &mut egui::Ui) {
         self.ensure_mod_icons();
         let game = self.target_game();
-        ui.label(RichText::new("Mods").size(22.0).color(TEXT));
+        ui.label(RichText::new("Downloads").size(22.0).color(TEXT));
+        ui.label(RichText::new("Browse and manage your Modrinth add-ons.").color(MUTED).small());
         if game.is_empty() {
             ui.label(RichText::new("Waiting for the Minecraft version list...").color(MUTED));
             return;
