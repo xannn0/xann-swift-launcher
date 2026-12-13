@@ -132,16 +132,31 @@ pub fn search(net: &Net, cfg: &Config, query: &str, game: &str, offset: u32) -> 
 }
 
 /// Downloads a Modrinth pack, verifies every file hash, applies safe client overrides, and installs its loader.
-pub fn install(net: &Net, cfg: &Config, mc_dir: &Path, slug: &str, title: &str, log: &dyn Fn(&str)) -> Res<InstalledModpack> {
+pub fn install(net: &Net, cfg: &Config, mc_dir: &Path, slug: &str, title: &str, requested_game: &str, log: &dyn Fn(&str)) -> Res<InstalledModpack> {
     if slug.is_empty() || !slug.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
         return Err("Invalid Modrinth modpack identifier.".into());
     }
     let versions_url = format!("{}/project/{}/version", cfg.modrinth_api, slug);
     let versions = net.json(&versions_url)?;
-    let version = versions.as_array().and_then(|rows| rows.iter()
+    if !valid_game_version(requested_game) {
+        return Err("Select a valid Minecraft version before installing a modpack.".into());
+    }
+    let compatible = |v: &&Value| {
+        let game_matches = v["game_versions"].as_array()
+            .map(|games| games.iter().any(|g| g.as_str() == Some(requested_game)))
+            .unwrap_or(false);
+        let loader_matches = v["loaders"].as_array()
+            .map(|loaders| loaders.iter().filter_map(Value::as_str)
+                .any(|loader| matches!(loader, "fabric" | "quilt" | "forge" | "neoforge")))
+            .unwrap_or(false);
+        game_matches && loader_matches
+    };
+    let rows = versions.as_array().ok_or("Modrinth returned an invalid version list.")?;
+    let version = rows.iter()
+        .filter(compatible)
         .find(|v| v["version_type"].as_str() == Some("release"))
-        .or_else(|| rows.iter().find(|v| v["version_type"].as_str() == Some("beta"))))
-        .ok_or("Modrinth has no published modpack version to install.")?;
+        .or_else(|| rows.iter().filter(compatible).find(|v| v["version_type"].as_str() == Some("beta")))
+        .ok_or_else(|| format!("This modpack has no published Fabric, Quilt, Forge, or NeoForge release for Minecraft {}.", requested_game))?;
     let file = version["files"].as_array().and_then(|files| files.iter()
         .find(|f| f["primary"].as_bool() == Some(true))
         .or_else(|| files.first())).ok_or("Modrinth modpack version has no .mrpack file.")?;

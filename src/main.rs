@@ -1278,9 +1278,10 @@ impl App {
         self.modpack_busy = Some(slug.clone());
         self.modpack_error = None;
         let mc_dir = self.mc_dir.clone();
+        let requested_game = self.target_game();
         let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
         thread::spawn(move || {
-            let result = modpacks::install(&Net::new(), &Config::from_env(), &mc_dir, &slug, &title, &|_| {});
+            let result = modpacks::install(&Net::new(), &Config::from_env(), &mc_dir, &slug, &title, &requested_game, &|_| {});
             let _ = tx.send(Msg::ModpackDone { result });
             ctx.request_repaint();
         });
