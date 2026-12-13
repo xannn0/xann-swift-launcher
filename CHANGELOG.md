@@ -1,13 +1,17 @@
 # Changelog
 
+## 1.7.0
+
+- Added a Windows installer with Start Menu and optional desktop shortcuts.
+- Installs per-user under Local AppData, so the built-in updater can replace the launcher without administrator access.
+- Release assets include the installer, standalone executables, and SHA-256 checksums for verified in-app updates.
+
 ## 1.3.0
 
 - Launch Minecraft with the Windows `javaw.exe` runtime where available, avoiding the separate Java console window when pressing Play.
 - Added Modrinth project icons to the Mods browser, with a clean fallback when an icon is unavailable.
 - Improved mod installation feedback with named download/dependency stages and an animated in-progress indicator.
 - Added a visible "Starting Minecraft..." state while the game process is being started.
-
-
 
 ## 1.2.1
 
