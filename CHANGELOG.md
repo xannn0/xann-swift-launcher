@@ -2,6 +2,7 @@
 
 ## 1.4.1
 
+- Fixed resource pack and modpack installs, which were requesting the wrong Modrinth address.
 - Added icons for resource packs, modpacks and installed items.
 - Added a progress bar for modpack file downloads.
 - Refreshed the launcher interface with a darker emerald visual theme, clearer panels, improved spacing, and animated pixel-terrain effects on the home screen.

@@ -96,7 +96,7 @@ pub fn install(net: &Net, cfg: &Config, game_dir: &Path, game: &str, slug: &str,
     if slug.is_empty() || !slug.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
         return Err("Invalid Modrinth project identifier.".into());
     }
-    let url = format!("{}/project/{}/version?game_versions={}", cfg.modrinth_api, slug, pct(&json!([game]).to_string()));
+    let url = format!("{}/v2/project/{}/version?game_versions={}", cfg.modrinth_api, slug, pct(&json!([game]).to_string()));
     let versions = net.json(&url)?;
     let rows = versions.as_array().ok_or_else(|| "Modrinth returned an invalid version list.".to_string())?;
     let chosen = rows.iter().find(|v| v["version_type"].as_str() == Some("release"))
@@ -159,6 +159,43 @@ mod tests {
         let pack = InstalledPack { slug: "test-pack".into(), title: "Test Pack".into(), version: "1.0".into(), file: "test.zip".into() };
         save_installed(&dir, &[pack.clone()]).unwrap();
         assert_eq!(list_installed(&dir), vec![pack]);
+        fs::remove_dir_all(dir).ok();
+    }
+
+    /// Runs a real install against a local stand-in that, like Modrinth, only answers under /v2.
+    #[test]
+    fn install_uses_the_v2_api_and_saves_the_pack() {
+        use std::io::{Read, Write};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", server.local_addr().unwrap());
+        let data = b"stand-in pack".to_vec();
+        let list = json!([{"version_type": "release", "version_number": "1.0", "files": [{
+            "primary": true, "filename": "pack.zip", "url": format!("{}/pack.zip", base),
+            "hashes": {"sha512": sha512_hex(&data)}}]}]).to_string().into_bytes();
+        let body = data.clone();
+        std::thread::spawn(move || {
+            for stream in server.incoming() {
+                let mut stream = stream.unwrap();
+                let mut request = [0u8; 4096];
+                let n = stream.read(&mut request).unwrap();
+                let request = String::from_utf8_lossy(&request[..n]).into_owned();
+                let (status, reply) = if request.starts_with("GET /v2/project/demo/version?") {
+                    ("200 OK", list.clone())
+                } else if request.starts_with("GET /pack.zip") {
+                    ("200 OK", body.clone())
+                } else {
+                    ("404 Not Found", Vec::new())
+                };
+                let head = format!("HTTP/1.1 {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", status, reply.len());
+                stream.write_all(head.as_bytes()).unwrap();
+                stream.write_all(&reply).unwrap();
+            }
+        });
+        let dir = std::env::temp_dir().join(format!("swift-pack-install-{}", std::process::id()));
+        let cfg = Config { modrinth_api: base, ..Config::from_env() };
+        install(&Net::new(), &cfg, &dir, "1.21.1", "demo", "Demo").unwrap();
+        assert_eq!(fs::read(dir.join("resourcepacks/pack.zip")).unwrap(), data);
+        assert_eq!(list_installed(&dir).len(), 1);
         fs::remove_dir_all(dir).ok();
     }
 }

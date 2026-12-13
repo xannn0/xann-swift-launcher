@@ -136,7 +136,7 @@ pub fn install(net: &Net, cfg: &Config, mc_dir: &Path, slug: &str, title: &str, 
     if slug.is_empty() || !slug.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
         return Err("Invalid Modrinth modpack identifier.".into());
     }
-    let versions_url = format!("{}/project/{}/version", cfg.modrinth_api, slug);
+    let versions_url = format!("{}/v2/project/{}/version", cfg.modrinth_api, slug);
     let versions = net.json(&versions_url)?;
     if !valid_game_version(requested_game) {
         return Err("Select a valid Minecraft version before installing a modpack.".into());

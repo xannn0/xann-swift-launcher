@@ -27,7 +27,7 @@ pub fn project_icon_url(net: &Net, cfg: &Config, slug: &str) -> Res<String> {
     if slug.is_empty() || !slug.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
         return Err("Invalid Modrinth project identifier.".into());
     }
-    let project = net.json(&format!("{}/project/{}", cfg.modrinth_api, slug))?;
+    let project = net.json(&format!("{}/v2/project/{}", cfg.modrinth_api, slug))?;
     Ok(project["icon_url"].as_str().unwrap_or("").to_string())
 }
 
