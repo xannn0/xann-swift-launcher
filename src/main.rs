@@ -12,14 +12,14 @@ use swift_core::settings::{self, Settings};
 use swift_core::update::{self, Release, Source, Staged};
 use swift_core::*;
 
-const ACCENT: Color32 = Color32::from_rgb(72, 187, 120);
+const ACCENT: Color32 = Color32::from_rgb(74, 222, 160);
 const WARN: Color32 = Color32::from_rgb(237, 169, 61);
 const BAD: Color32 = Color32::from_rgb(235, 87, 87);
 const MUTED: Color32 = Color32::from_rgb(150, 156, 168);
 const TEXT: Color32 = Color32::from_rgb(226, 229, 236);
-const BG: Color32 = Color32::from_rgb(22, 24, 29);
-const SURFACE: Color32 = Color32::from_rgb(30, 33, 40);
-const BORDER: Color32 = Color32::from_rgb(46, 50, 60);
+const BG: Color32 = Color32::from_rgb(12, 17, 24);
+const SURFACE: Color32 = Color32::from_rgb(21, 29, 39);
+const BORDER: Color32 = Color32::from_rgb(39, 55, 65);
 const INK: Color32 = Color32::from_rgb(10, 20, 14);
 
 enum Msg {
@@ -639,28 +639,28 @@ impl App {
 
 fn setup_style(ctx: &egui::Context) {
     let mut v = egui::Visuals::dark();
-    v.panel_fill = Color32::from_rgb(10, 14, 18);
-    v.window_fill = Color32::from_rgb(10, 14, 18);
-    v.extreme_bg_color = Color32::from_rgb(6, 9, 13);
-    v.faint_bg_color = Color32::from_rgb(22, 29, 36);
+    v.panel_fill = Color32::from_rgb(12, 17, 24);
+    v.window_fill = Color32::from_rgb(12, 17, 24);
+    v.extreme_bg_color = Color32::from_rgb(7, 11, 17);
+    v.faint_bg_color = Color32::from_rgb(25, 37, 47);
     v.selection.bg_fill = ACCENT.linear_multiply(0.42);
     v.hyperlink_color = ACCENT;
-    v.widgets.noninteractive.bg_fill = Color32::from_rgb(17, 23, 29);
+    v.widgets.noninteractive.bg_fill = Color32::from_rgb(17, 25, 33);
     v.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, Color32::from_rgb(38, 53, 59));
-    v.widgets.inactive.bg_fill = Color32::from_rgb(25, 33, 39);
+    v.widgets.inactive.bg_fill = Color32::from_rgb(25, 37, 46);
     v.widgets.inactive.fg_stroke = egui::Stroke::new(1.0, TEXT);
-    v.widgets.hovered.bg_fill = Color32::from_rgb(36, 54, 57);
+    v.widgets.hovered.bg_fill = Color32::from_rgb(34, 62, 58);
     v.widgets.hovered.fg_stroke = egui::Stroke::new(1.0, Color32::WHITE);
     v.widgets.active.bg_fill = ACCENT;
     v.widgets.active.fg_stroke = egui::Stroke::new(1.0, INK);
-    v.widgets.inactive.corner_radius = 10.into();
-    v.widgets.hovered.corner_radius = 10.into();
-    v.widgets.active.corner_radius = 10.into();
-    v.window_corner_radius = 14.into();
+    v.widgets.inactive.corner_radius = 12.into();
+    v.widgets.hovered.corner_radius = 12.into();
+    v.widgets.active.corner_radius = 12.into();
+    v.window_corner_radius = 16.into();
     ctx.set_visuals(v);
     ctx.global_style_mut(|s| {
-        s.spacing.item_spacing = egui::vec2(12.0, 10.0);
-        s.spacing.button_padding = egui::vec2(15.0, 9.0);
+        s.spacing.item_spacing = egui::vec2(14.0, 12.0);
+        s.spacing.button_padding = egui::vec2(17.0, 10.0);
         s.spacing.interact_size.y = 34.0;
         s.spacing.scroll.bar_width = 7.0;
     });
@@ -670,8 +670,8 @@ fn card<R>(ui: &mut egui::Ui, title: Option<&str>, add: impl FnOnce(&mut egui::U
     egui::Frame::new()
         .fill(SURFACE)
         .stroke(egui::Stroke::new(1.0, BORDER))
-        .corner_radius(10)
-        .inner_margin(12)
+        .corner_radius(14)
+        .inner_margin(16)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             if let Some(t) = title {
@@ -1540,7 +1540,7 @@ impl App {
                     }
                     Upd::UpToDate => {
                         dot(ui, ACCENT, true);
-                        ui.label("You are up to date.");
+                        ui.label("You're on the latest published release.");
                     }
                     Upd::Available => {
                         dot(ui, ACCENT, true);
@@ -1645,7 +1645,7 @@ impl eframe::App for App {
             } else {
                 egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::symmetric(24, 12))).show(ui, |ui| {
                     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                        ui.set_max_width(720.0);
+                        ui.set_max_width(900.0);
                         match self.page {
                             Page::Mods => self.mods_page(ui),
                             _ => self.settings_page(ui),
