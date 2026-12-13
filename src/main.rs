@@ -1225,6 +1225,107 @@ impl App {
         }
     }
 
+    fn start_resource_search(&mut self, reset: bool) {
+        let game = self.target_game();
+        if game.is_empty() || self.resource_loading { return; }
+        self.resource_loading = true;
+        self.resource_error = None;
+        let query = self.resource_query.clone();
+        let offset = if reset { 0 } else { self.resource_hits.len() as u32 };
+        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+        thread::spawn(move || {
+            let result = resource_packs::search(&Net::new(), &Config::from_env(), &query, &game, offset);
+            let _ = tx.send(Msg::ResourceHits { reset, game, result });
+            ctx.request_repaint();
+        });
+    }
+
+    fn start_resource_install(&mut self, slug: String, title: String) {
+        let game = self.target_game();
+        if self.resource_busy.is_some() || game.is_empty() { return; }
+        self.resource_busy = Some(slug.clone());
+        self.resource_error = None;
+        let dir = game_dir(&self.mc_dir);
+        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+        thread::spawn(move || {
+            let result = resource_packs::install(&Net::new(), &Config::from_env(), &dir, &game, &slug, &title).map(Some);
+            let _ = tx.send(Msg::ResourceDone { result });
+            ctx.request_repaint();
+        });
+    }
+
+    fn start_resource_remove(&mut self, slug: String) {
+        if self.resource_busy.is_some() { return; }
+        self.resource_busy = Some(slug.clone());
+        let dir = game_dir(&self.mc_dir);
+        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+        thread::spawn(move || {
+            let result = resource_packs::remove(&dir, &slug).map(|_| None);
+            let _ = tx.send(Msg::ResourceDone { result });
+            ctx.request_repaint();
+        });
+    }
+
+    fn resource_packs_page(&mut self, ui: &mut egui::Ui) {
+        let game = self.target_game();
+        ui.label(RichText::new("Resource Packs").size(22.0).color(TEXT));
+        ui.label(RichText::new("Find and install compatible resource packs from Modrinth.").color(MUTED).small());
+        if game.is_empty() {
+            ui.label(RichText::new("Waiting for the Minecraft version list...").color(MUTED));
+            return;
+        }
+        ui.label(RichText::new(format!("Minecraft {}", game)).color(MUTED).small());
+        let mut search = false;
+        ui.horizontal(|ui| {
+            let width = (ui.available_width() - 90.0).max(120.0);
+            let response = ui.add(egui::TextEdit::singleline(&mut self.resource_query).hint_text("Search resource packs...").desired_width(width));
+            if (response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) || ui.add_enabled(!self.resource_loading, egui::Button::new("Search")).clicked() {
+                search = true;
+            }
+        });
+        if search { self.resource_hits.clear(); self.resource_game.clear(); self.start_resource_search(true); }
+        if self.resource_game != game && !self.resource_loading { self.start_resource_search(true); }
+        if let Some(error) = &self.resource_error { ui.label(RichText::new(error).color(BAD).small()); }
+        if !self.resource_installed.is_empty() {
+            card(ui, Some("Installed resource packs"), |ui| {
+                let mut remove = None;
+                for pack in &self.resource_installed {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(&pack.title).color(TEXT));
+                        ui.label(RichText::new(&pack.version).color(MUTED).small());
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.add_enabled(self.resource_busy.is_none(), egui::Button::new("Remove")).clicked() { remove = Some(pack.slug.clone()); }
+                        });
+                    });
+                }
+                if let Some(slug) = remove { self.start_resource_remove(slug); }
+            });
+        }
+        let mut install = None;
+        for pack in &self.resource_hits {
+            card(ui, None, |ui| {
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new(&pack.title).size(15.0).color(TEXT));
+                        ui.label(RichText::new(format!("by {} · {} downloads", pack.author, human_count(pack.downloads))).color(MUTED).small());
+                        ui.label(RichText::new(pack.description.chars().take(140).collect::<String>()).color(MUTED).small());
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if self.resource_busy.as_deref() == Some(pack.slug.as_str()) { ui.spinner(); }
+                        else if self.resource_installed.iter().any(|p| p.slug == pack.slug) { ui.label(RichText::new("Installed").color(ACCENT).small()); }
+                        else if ui.add_enabled(self.resource_busy.is_none(), egui::Button::new("Install").fill(ACCENT).corner_radius(8)).clicked() {
+                            install = Some((pack.slug.clone(), pack.title.clone()));
+                        }
+                    });
+                });
+            });
+        }
+        if self.resource_loading { ui.horizontal(|ui| { ui.spinner(); ui.label("Loading resource packs..."); }); }
+        else if self.resource_hits.is_empty() && self.resource_error.is_none() { ui.label(RichText::new("No resource packs found yet.").color(MUTED)); }
+        else if (self.resource_hits.len() as u32) < self.resource_total && ui.button("Show more").clicked() { self.start_resource_search(false); }
+        if let Some((slug, title)) = install { self.start_resource_install(slug, title); }
+    }
+
     fn settings_page(&mut self, ui: &mut egui::Ui) {
         self.notice_banner(ui);
         self.updates_card(ui);
