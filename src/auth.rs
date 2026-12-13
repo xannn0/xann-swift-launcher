@@ -32,7 +32,7 @@ pub fn sign_in() -> Result<MicrosoftAccount, String> {
         .filter(|value| !value.trim().is_empty())
         .unwrap_or_else(|| DEFAULT_CLIENT_ID.to_string());
 
-    let listener = TcpListener::bind(("127.0.0.1", 0))
+    let listener = TcpListener::bind(("localhost", 0))
         .map_err(|e| format!("Could not start the local Microsoft sign-in listener: {}", e))?;
     listener
         .set_nonblocking(true)
@@ -255,4 +255,35 @@ fn open_browser(url: &str) -> std::io::Result<()> {
 #[cfg(all(unix, not(target_os = "macos")))]
 fn open_browser(url: &str) -> std::io::Result<()> {
     Command::new("xdg-open").arg(url).spawn().map(|_| ())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn callback_requires_matching_state_and_decodes_code() {
+        let code = parse_callback_target(
+            "/?code=abc%2F123%2Bxyz&state=expected",
+            "expected",
+        ).unwrap();
+        assert_eq!(code, "abc/123+xyz");
+    }
+
+    #[test]
+    fn callback_rejects_state_mismatch() {
+        assert!(parse_callback_target(
+            "/?code=abc&state=wrong",
+            "expected",
+        ).is_err());
+    }
+
+    #[test]
+    fn callback_surfaces_oauth_denial_after_state_check() {
+        let error = parse_callback_target(
+            "/?error=access_denied&state=expected",
+            "expected",
+        ).unwrap_err();
+        assert!(error.starts_with("Microsoft sign-in was not completed"));
+    }
 }
