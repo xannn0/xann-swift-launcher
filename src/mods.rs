@@ -162,7 +162,7 @@ pub fn install_extra(net: &Net, cfg: &Config, game_dir: &Path, game: &str, slug:
     for (index, v) in chosen.iter().enumerate() {
         let file = primary_file(v)?;
         log(&format!("Downloading mod/dependency {} of {}: {}...", index + 1, chosen.len(), file["filename"].as_str().unwrap_or("file")));
-        let (name, fresh) = download_verified(net, file, &mods_dir)?;
+        let (name, fresh) = download_verified(net, file, &mods_dir, log)?;
         log(&format!("  {} {}", if fresh { "+ downloaded" } else { "= already there" }, name));
         files.push(name);
     }
