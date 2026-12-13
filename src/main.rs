@@ -1773,7 +1773,7 @@ impl eframe::App for App {
             } else {
                 egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::symmetric(24, 12))).show(ui, |ui| {
                     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                        ui.set_max_width(900.0);
+                        ui.set_max_width(ui.available_width().min(900.0));
                         match self.page {
                             Page::Mods => self.mods_page(ui),
                             _ => self.settings_page(ui),

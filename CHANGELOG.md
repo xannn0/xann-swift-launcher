@@ -2,6 +2,7 @@
 
 ## 1.4.1
 
+- Fixed buttons being cut off on the Downloads page in smaller windows.
 - Fixed resource pack and modpack installs, which were requesting the wrong Modrinth address.
 - Added icons for resource packs, modpacks and installed items.
 - Added a progress bar for modpack file downloads.
