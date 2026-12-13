@@ -106,7 +106,10 @@ pub fn install(net: &Net, cfg: &Config, game_dir: &Path, game: &str, slug: &str,
     let filename = safe_pack_filename(file["filename"].as_str().unwrap_or(""))?;
     let expected = file["hashes"]["sha512"].as_str().ok_or_else(|| format!("No SHA-512 checksum for {}; refusing installation.", filename))?.to_ascii_lowercase();
     let url = file["url"].as_str().ok_or_else(|| format!("No download URL for {}.", filename))?;
-    let data = net.get_with_progress(url, &|done, total| {\n        if total > 0 { log(&format!("Downloading {}: {}%", filename, (done.saturating_mul(100) / total).min(100))); }\n        else { log(&format!("Downloading {}: {} received", filename, done)); }\n    })?.ok_or_else(|| format!("{} was not found on Modrinth.", filename))?;
+    let data = net.get_with_progress(url, &|done, total| {
+        if total > 0 { log(&format!("Downloading {}: {}%", filename, (done.saturating_mul(100) / total).min(100))); }
+        else { log(&format!("Downloading {}: {} received", filename, done)); }
+    })?.ok_or_else(|| format!("{} was not found on Modrinth.", filename))?;
     if sha512_hex(&data) != expected {
         return Err(format!("Checksum mismatch for {}. The download was not installed.", filename));
     }
@@ -186,7 +189,11 @@ mod tests {
                 } else {
                     ("404 Not Found", Vec::new())
                 };
-                let head = format!("HTTP/1.1 {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", status, reply.len());
+                let head = format!("HTTP/1.1 {}\r
+Content-Length: {}\r
+Connection: close\r
+\r
+", status, reply.len());
                 stream.write_all(head.as_bytes()).unwrap();
                 stream.write_all(&reply).unwrap();
             }
