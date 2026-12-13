@@ -273,15 +273,27 @@ impl App {
     }
 
     fn ensure_mod_icons(&mut self) {
-        let requests: Vec<(String, String)> = self.mod_hits.iter()
-            .filter(|h| !h.icon_url.is_empty() && !self.mod_icons.contains_key(&h.slug) && !self.mod_icon_loading.contains(&h.slug))
-            .map(|h| (h.slug.clone(), h.icon_url.clone()))
-            .collect();
-        for (slug, url) in requests {
-            self.mod_icon_loading.insert(slug.clone());
+        let mut wanted: Vec<(String, String)> = self.mod_hits.iter().map(|h| (h.slug.clone(), h.icon_url.clone())).collect();
+        wanted.extend(self.extras.iter().map(|e| (e.slug.clone(), String::new())));
+        self.load_icons(wanted);
+    }
+
+    /// Fetches missing project icons in the background. An empty address is looked up by slug.
+    fn load_icons(&mut self, wanted: Vec<(String, String)>) {
+        for (slug, url) in wanted {
+            // A slug stays in `mod_icon_loading` after a failure, so it is not requested every frame.
+            if self.mod_icons.contains_key(&slug) || !self.mod_icon_loading.insert(slug.clone()) {
+                continue;
+            }
             let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
             thread::spawn(move || {
-                let bytes = mods::fetch_icon(&Net::new(), &url).ok().flatten();
+                let net = Net::new();
+                let url = if url.is_empty() {
+                    mods::project_icon_url(&net, &Config::from_env(), &slug).unwrap_or_default()
+                } else {
+                    url
+                };
+                let bytes = mods::fetch_icon(&net, &url).ok().flatten();
                 let _ = tx.send(Msg::ModIcon { slug, bytes });
                 ctx.request_repaint();
             });
@@ -569,7 +581,6 @@ impl App {
                     self.modpack_installed = modpacks::list_installed(&self.mc_dir);
                 }
                 Msg::ModIcon { slug, bytes } => {
-                    self.mod_icon_loading.remove(&slug);
                     if let Some(bytes) = bytes {
                         if let Ok(decoded) = image::load_from_memory(&bytes) {
                             let rgba = decoded.thumbnail(96, 96).to_rgba8();
@@ -747,6 +758,26 @@ fn open_path(path: &PathBuf) {
         "xdg-open"
     };
     let _ = std::process::Command::new(opener).arg(path).spawn();
+}
+
+/// A project's icon, or its first letter while loading or when it has none.
+fn project_icon(ui: &mut egui::Ui, icon: Option<&egui::TextureHandle>, title: &str, size: f32) {
+    if let Some(texture) = icon {
+        ui.add(egui::Image::new((texture.id(), egui::vec2(size, size))).corner_radius(8.0));
+    } else {
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
+        ui.painter().rect_filled(rect, 8.0, BORDER);
+        let letter = title.chars().next().unwrap_or('?').to_string();
+        ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, letter, egui::FontId::proportional(size * 0.42), TEXT);
+    }
+}
+
+/// Reads the "... 11 / 40" at the end of a modpack download message.
+fn file_fraction(message: &str) -> Option<f32> {
+    let (head, total) = message.rsplit_once(" / ")?;
+    let done: f32 = head.rsplit(' ').next()?.parse().ok()?;
+    let total: f32 = total.trim().parse().ok()?;
+    (total > 0.0).then(|| (done / total).clamp(0.0, 1.0))
 }
 
 fn human_count(n: u64) -> String {
@@ -1246,6 +1277,7 @@ impl App {
             card(ui, Some("Your mods"), |ui| {
                 for e in &self.extras {
                     ui.horizontal(|ui| {
+                        project_icon(ui, self.mod_icons.get(&e.slug), &e.title, 28.0);
                         ui.label(RichText::new(&e.title).color(TEXT));
                         ui.label(RichText::new(&e.version).color(MUTED).small());
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1264,13 +1296,7 @@ impl App {
             let icon = self.mod_icons.get(&h.slug);
             card(ui, None, |ui| {
                 ui.horizontal(|ui| {
-                    if let Some(texture) = icon {
-                        ui.add(egui::Image::new((texture.id(), egui::vec2(52.0, 52.0))).corner_radius(8.0));
-                    } else {
-                        let (rect, _) = ui.allocate_exact_size(egui::vec2(52.0, 52.0), egui::Sense::hover());
-                        ui.painter().rect_filled(rect, 8.0, SURFACE);
-                        ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, h.title.chars().next().unwrap_or('?').to_string(), egui::FontId::proportional(22.0), MUTED);
-                    }
+                    project_icon(ui, icon, &h.title, 52.0);
                     ui.vertical(|ui| {
                         ui.set_max_width((ui.available_width() - 110.0).max(100.0));
                         ui.label(RichText::new(&h.title).size(15.0).color(TEXT));
@@ -1376,6 +1402,9 @@ impl App {
     }
 
     fn modpacks_page(&mut self, ui: &mut egui::Ui) {
+        let mut wanted: Vec<(String, String)> = self.modpack_hits.iter().map(|h| (h.slug.clone(), h.icon_url.clone())).collect();
+        wanted.extend(self.modpack_installed.iter().map(|p| (p.slug.clone(), String::new())));
+        self.load_icons(wanted);
         let game = self.target_game();
         ui.label(RichText::new("Modpacks").size(22.0).color(TEXT));
         ui.label(RichText::new("Browse Modrinth modpacks. Each installation gets its own isolated instance.").color(MUTED).small());
@@ -1399,6 +1428,7 @@ impl App {
             card(ui, Some("Installed modpacks"), |ui| {
                 for pack in &self.modpack_installed {
                     ui.horizontal(|ui| {
+                        project_icon(ui, self.mod_icons.get(&pack.slug), &pack.title, 36.0);
                         ui.vertical(|ui| {
                             ui.label(RichText::new(&pack.title).color(TEXT));
                             ui.label(RichText::new(format!("{} · {} · {}", pack.minecraft_version, pack.loader, pack.loader_version)).color(MUTED).small());
@@ -1431,12 +1461,17 @@ impl App {
         }
         if let Some(activity) = &self.modpack_activity {
             ui.horizontal(|ui| { ui.spinner(); ui.label(RichText::new(activity).color(MUTED).small()); });
+            if let Some(done) = file_fraction(activity) {
+                ui.add(egui::ProgressBar::new(done).fill(ACCENT).show_percentage());
+            }
         }
         let mut install = None;
         for pack in &self.modpack_hits {
             card(ui, None, |ui| {
                 ui.horizontal(|ui| {
+                    project_icon(ui, self.mod_icons.get(&pack.slug), &pack.title, 52.0);
                     ui.vertical(|ui| {
+                        ui.set_max_width((ui.available_width() - 110.0).max(100.0));
                         ui.label(RichText::new(&pack.title).size(15.0).color(TEXT));
                         ui.label(RichText::new(format!("by {} · {} downloads", pack.author, human_count(pack.downloads))).color(MUTED).small());
                         ui.label(RichText::new(pack.description.chars().take(140).collect::<String>()).color(MUTED).small());
@@ -1497,6 +1532,9 @@ impl App {
     }
 
     fn resource_packs_page(&mut self, ui: &mut egui::Ui) {
+        let mut wanted: Vec<(String, String)> = self.resource_hits.iter().map(|h| (h.slug.clone(), h.icon_url.clone())).collect();
+        wanted.extend(self.resource_installed.iter().map(|p| (p.slug.clone(), String::new())));
+        self.load_icons(wanted);
         let game = self.target_game();
         ui.label(RichText::new("Resource Packs").size(22.0).color(TEXT));
         ui.label(RichText::new("Find and install compatible resource packs from Modrinth.").color(MUTED).small());
@@ -1521,6 +1559,7 @@ impl App {
             card(ui, Some("Installed resource packs"), |ui| {
                 for pack in &self.resource_installed {
                     ui.horizontal(|ui| {
+                        project_icon(ui, self.mod_icons.get(&pack.slug), &pack.title, 28.0);
                         ui.label(RichText::new(&pack.title).color(TEXT));
                         ui.label(RichText::new(&pack.version).color(MUTED).small());
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1535,7 +1574,9 @@ impl App {
         for pack in &self.resource_hits {
             card(ui, None, |ui| {
                 ui.horizontal(|ui| {
+                    project_icon(ui, self.mod_icons.get(&pack.slug), &pack.title, 52.0);
                     ui.vertical(|ui| {
+                        ui.set_max_width((ui.available_width() - 110.0).max(100.0));
                         ui.label(RichText::new(&pack.title).size(15.0).color(TEXT));
                         ui.label(RichText::new(format!("by {} · {} downloads", pack.author, human_count(pack.downloads))).color(MUTED).small());
                         ui.label(RichText::new(pack.description.chars().take(140).collect::<String>()).color(MUTED).small());

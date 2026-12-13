@@ -1,7 +1,9 @@
 # Changelog
 
-## 1.4.0
+## 1.4.1
 
+- Added icons for resource packs, modpacks and installed items.
+- Added a progress bar for modpack file downloads.
 - Refreshed the launcher interface with a darker emerald visual theme, clearer panels, improved spacing, and animated pixel-terrain effects on the home screen.
 - Renamed the Mods navigation area to Downloads and added separate Mods, Resource Packs, and Modpacks sections.
 - Added Modrinth resource-pack search, compatible-version filtering, installation, and removal.

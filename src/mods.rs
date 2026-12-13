@@ -22,6 +22,15 @@ pub fn fetch_icon(net: &Net, url: &str) -> Res<Option<Vec<u8>>> {
     net.get(url)
 }
 
+/// Looks up the icon address of an installed project (installed lists only store the slug).
+pub fn project_icon_url(net: &Net, cfg: &Config, slug: &str) -> Res<String> {
+    if slug.is_empty() || !slug.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        return Err("Invalid Modrinth project identifier.".into());
+    }
+    let project = net.json(&format!("{}/project/{}", cfg.modrinth_api, slug))?;
+    Ok(project["icon_url"].as_str().unwrap_or("").to_string())
+}
+
 /// A mod the user added from the browser, with every file it needed (dependencies included).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Extra {
