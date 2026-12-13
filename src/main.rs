@@ -1153,18 +1153,22 @@ impl App {
     }
 
     fn mods_page(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            if ui.selectable_label(self.download_tab == DownloadTab::Mods, "Mods").clicked() { self.download_tab = DownloadTab::Mods; }
-            if ui.selectable_label(self.download_tab == DownloadTab::ResourcePacks, "Resource Packs").clicked() { self.download_tab = DownloadTab::ResourcePacks; }
-            if ui.selectable_label(self.download_tab == DownloadTab::Modpacks, "Modpacks").clicked() { self.download_tab = DownloadTab::Modpacks; }
+        ui.add_space(4.0);
+        ui.label(RichText::new("DOWNLOAD CENTER").size(11.0).strong().color(ACCENT));
+        ui.label(RichText::new("Your Minecraft library").size(30.0).strong().color(TEXT));
+        ui.label(RichText::new("Discover mods, resource packs, and complete modpacks for your selected game version.").color(MUTED).small());
+        ui.add_space(10.0);
+        ui.horizontal_wrapped(|ui| {
+            if tab(ui, "Mods", self.download_tab == DownloadTab::Mods, !self.extras.is_empty()) { self.download_tab = DownloadTab::Mods; }
+            if tab(ui, "Resource Packs", self.download_tab == DownloadTab::ResourcePacks, !self.resource_installed.is_empty()) { self.download_tab = DownloadTab::ResourcePacks; }
+            if tab(ui, "Modpacks", self.download_tab == DownloadTab::Modpacks, !self.modpack_installed.is_empty()) { self.download_tab = DownloadTab::Modpacks; }
         });
+        ui.add_space(6.0);
         ui.separator();
         if self.download_tab == DownloadTab::ResourcePacks { self.resource_packs_page(ui); return; }
         if self.download_tab == DownloadTab::Modpacks { self.modpacks_page(ui); return; }
         self.ensure_mod_icons();
         let game = self.target_game();
-        ui.label(RichText::new("Downloads").size(22.0).color(TEXT));
-        ui.label(RichText::new("Browse and manage your Modrinth add-ons.").color(MUTED).small());
         if game.is_empty() {
             ui.label(RichText::new("Waiting for the Minecraft version list...").color(MUTED));
             return;
