@@ -917,16 +917,16 @@ impl App {
         }
 
         egui::Frame::new().inner_margin(egui::Margin::same(22)).show(ui, |ui| {
-            ui.set_min_size(ui.available_size());
+            ui.set_min_size(egui::vec2(ui.available_width(), 340.0));
             ui.add_space(18.0);
             ui.label(RichText::new("SWIFT  /  PERFORMANCE LAUNCHER").size(11.0).strong().color(ACCENT));
             ui.label(RichText::new("Your game.\nYour pace.").size(34.0).strong().color(TEXT));
             ui.label(RichText::new("A cleaner way to install, manage, and launch Minecraft.").size(14.0).color(MUTED));
             ui.add_space(18.0);
             self.home_top(ui);
-            ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+            ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
                 ui.scope(|ui| {
-                    ui.set_max_width(340.0);
+                    ui.set_max_width(380.0);
                     self.action_bar(ui);
                 });
                 ui.add_space(6.0);
