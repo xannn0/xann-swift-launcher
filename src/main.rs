@@ -4,6 +4,7 @@
 use eframe::egui::{self, Color32, RichText};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::process::Child;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::thread;
 use swift_core::mods::{self, Extra, ModHit};
@@ -26,6 +27,7 @@ enum Msg {
     Log(String),
     Progress(f32),
     Finished { what: Task, result: Res<()> },
+    Launched(Res<Child>),
     Checked(Res<Option<Release>>),
     DownloadProgress(u64, u64),
     Staged(Res<Staged>),
@@ -95,6 +97,7 @@ struct App {
     recommended_ram: u32,
     mods: Vec<ModChoice>,
     busy: Option<Task>,
+    game_process: Option<Child>,
     progress: f32,
     log: Vec<String>,
     last_error: Option<String>,
@@ -160,6 +163,7 @@ impl App {
             recommended_ram,
             mods: MODS.iter().map(|m| ModChoice { slug: m.0, label: m.1, about: m.2, on: true }).collect(),
             busy: None,
+            game_process: None,
             progress: 0.0,
             log: Vec::new(),
             last_error: None,
@@ -332,9 +336,18 @@ impl App {
         let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
         thread::spawn(move || {
             let result = launch_offline(&dir, &username);
-            let _ = tx.send(Msg::Finished { what: Task::Launch, result });
+            let _ = tx.send(Msg::Launched(result));
             ctx.request_repaint();
         });
+    }
+
+    fn stop_game(&mut self) {
+        if let Some(mut child) = self.game_process.take() {
+            match child.kill() {
+                Ok(()) => { let _ = child.wait(); self.log.push("Minecraft stopped.".into()); }
+                Err(e) => { self.last_error = Some(format!("Could not stop Minecraft: {}", e)); self.game_process = Some(child); }
+            }
+        }
     }
 
     fn start_remove(&mut self) {
@@ -475,6 +488,13 @@ impl App {
                 }
                 Msg::Log(l) => self.log.push(l),
                 Msg::Progress(p) => self.progress = p,
+                Msg::Launched(result) => {
+                    self.busy = None;
+                    match result {
+                        Ok(child) => { self.game_process = Some(child); self.last_error = None; }
+                        Err(e) => { self.last_error = Some(e.clone()); self.log.push(format!("Error: {}", e)); }
+                    }
+                }
                 Msg::Finished { what, result } => {
                     self.busy = None;
                     self.status = installed_status(&self.mc_dir);
@@ -513,6 +533,21 @@ impl App {
                     self.upd_error = Some(e);
                 }
             }
+        }
+        let mut exited = false;
+        if let Some(child) = self.game_process.as_mut() {
+            match child.try_wait() {
+                Ok(Some(_)) => exited = true,
+                Ok(None) => {}
+                Err(e) => {
+                    self.last_error = Some(format!("Could not monitor Minecraft: {}", e));
+                    exited = true;
+                }
+            }
+        }
+        if exited {
+            self.game_process = None;
+            self.ctx.request_repaint();
         }
     }
 
@@ -1011,17 +1046,18 @@ impl App {
                 self.start_install();
             }
             if self.status.is_some() {
-                let launch_label = if self.busy == Some(Task::Launch) { "Starting Minecraft..." } else { "Play" };
-                let launch = egui::Button::new(RichText::new(launch_label).size(14.0).color(INK))
-                    .fill(ACCENT)
+                let running = self.game_process.is_some();
+                let launch_label = if self.busy == Some(Task::Launch) { "Starting Minecraft..." } else if running { "Stop" } else { "Play" };
+                let launch = egui::Button::new(RichText::new(launch_label).size(14.0).color(if running { Color32::WHITE } else { INK }))
+                    .fill(if running { BAD } else { ACCENT })
                     .corner_radius(8)
                     .min_size(egui::vec2((ui.available_width()).max(120.0), 38.0));
                 if ui.add_enabled(!busy, launch).clicked() {
-                    self.start_launch();
+                    if running { self.stop_game(); } else { self.start_launch(); }
                 }
             }
         });
-        if self.busy.is_none() && self.last_error.is_none() && self.progress >= 1.0 {
+        if self.busy.is_none() && self.game_process.is_none() && self.last_error.is_none() && self.progress >= 1.0 {
             ui.label(RichText::new("Minecraft is installed. Choose an offline player name and launch directly here.").color(ACCENT));
         }
         if self.busy == Some(Task::Launch) {
@@ -1029,6 +1065,8 @@ impl App {
                 ui.spinner();
                 ui.label(RichText::new("Starting Minecraft... this can take a moment.").color(MUTED).small());
             });
+        } else if self.game_process.is_some() {
+            ui.label(RichText::new("Minecraft is running. Use Stop to close the game.").color(ACCENT).small());
         }
         if let Some(e) = &self.last_error {
             ui.label(RichText::new(e).color(BAD).small());
