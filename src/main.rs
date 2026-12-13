@@ -1475,7 +1475,7 @@ impl App {
         }
         if let Some(activity) = &self.modpack_activity {
             ui.horizontal(|ui| { ui.spinner(); ui.label(RichText::new(activity).color(MUTED).small()); });
-            if let Some(done) = file_fraction(activity) {
+            if let Some(done) = activity_fraction(activity).or_else(|| file_fraction(activity)) {
                 ui.add(egui::ProgressBar::new(done).fill(ACCENT).show_percentage());
             }
         }
