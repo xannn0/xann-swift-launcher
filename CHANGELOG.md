@@ -1,13 +1,20 @@
 # Changelog
 
+## 1.4.0
+
+- Refreshed the launcher interface with a darker emerald visual theme, clearer panels, improved spacing, and animated pixel-terrain effects on the home screen.
+- Renamed the Mods navigation area to Downloads and added separate Mods, Resource Packs, and Modpacks sections.
+- Added Modrinth resource-pack search, compatible-version filtering, installation, and removal.
+- Added Modrinth modpack search and .mrpack installation with support for Fabric, Quilt, Forge, and NeoForge, plus isolated modpack instances.
+- Added Minecraft process tracking and Play/Stop controls so the launcher can detect when the game exits and stop the launched process.
+- Added a button that opens Microsoft's official sign-in website in the external browser. This is a browser shortcut only; Microsoft OAuth and Minecraft account linking are not included in this release. Minecraft launching continues to use the launcher's local/offline identity.
+
 ## 1.3.0
 
 - Launch Minecraft with the Windows `javaw.exe` runtime where available, avoiding the separate Java console window when pressing Play.
 - Added Modrinth project icons to the Mods browser, with a clean fallback when an icon is unavailable.
 - Improved mod installation feedback with named download/dependency stages and an animated in-progress indicator.
 - Added a visible "Starting Minecraft..." state while the game process is being started.
-
-
 
 ## 1.2.1
 
