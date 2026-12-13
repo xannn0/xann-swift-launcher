@@ -12,14 +12,14 @@ use swift_core::settings::{self, Settings};
 use swift_core::update::{self, Release, Source, Staged};
 use swift_core::*;
 
-const ACCENT: Color32 = Color32::from_rgb(74, 222, 160);
+const ACCENT: Color32 = Color32::from_rgb(112, 72, 255);
 const WARN: Color32 = Color32::from_rgb(237, 169, 61);
 const BAD: Color32 = Color32::from_rgb(235, 87, 87);
-const MUTED: Color32 = Color32::from_rgb(150, 156, 168);
-const TEXT: Color32 = Color32::from_rgb(226, 229, 236);
-const BG: Color32 = Color32::from_rgb(12, 17, 24);
-const SURFACE: Color32 = Color32::from_rgb(21, 29, 39);
-const BORDER: Color32 = Color32::from_rgb(39, 55, 65);
+const MUTED: Color32 = Color32::from_rgb(166, 160, 194);
+const TEXT: Color32 = Color32::from_rgb(244, 241, 255);
+const BG: Color32 = Color32::from_rgb(13, 11, 25);
+const SURFACE: Color32 = Color32::from_rgb(29, 25, 48);
+const BORDER: Color32 = Color32::from_rgb(57, 48, 87);
 const INK: Color32 = Color32::from_rgb(10, 20, 14);
 
 enum Msg {
@@ -831,61 +831,45 @@ impl App {
 
     /// Left navigation used on wide windows.
     fn sidebar(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(6.0);
-        ui.vertical_centered(|ui| {
-            ui.label(RichText::new("S").size(30.0).strong().color(ACCENT));
-            ui.add_space(14.0);
-            let badge = self.update_available();
-            for (page, name) in [(Page::Home, "PLAY"), (Page::Mods, "DOWNLOADS"), (Page::Settings, "SETTINGS")] {
-                let selected = self.page == page;
-                let (rect, resp) = ui.allocate_exact_size(egui::vec2(72.0, 64.0), egui::Sense::click());
-                let p = ui.painter();
-                if selected {
-                    p.rect_filled(rect, 10, Color32::from_rgb(44, 49, 60));
-                } else if resp.hovered() {
-                    p.rect_filled(rect, 10, Color32::from_rgb(34, 38, 46));
-                }
-                let color = if selected { TEXT } else { MUTED };
-                let c = egui::pos2(rect.center().x, rect.top() + 24.0);
-                if page == Page::Home {
-                    p.add(egui::Shape::convex_polygon(
-                        vec![c + egui::vec2(-6.0, -8.0), c + egui::vec2(8.0, 0.0), c + egui::vec2(-6.0, 8.0)],
-                        color,
-                        egui::Stroke::NONE,
-                    ));
-                } else if page == Page::Mods {
-                    for (dx, dy) in [(-7.0, -7.0), (1.0, -7.0), (-7.0, 1.0), (1.0, 1.0)] {
-                        p.rect_filled(egui::Rect::from_min_size(c + egui::vec2(dx, dy), egui::vec2(6.0, 6.0)), 1, color);
-                    }
-                } else {
-                    p.circle_stroke(c, 8.0, egui::Stroke::new(2.5, color));
-                    p.circle_filled(c, 2.5, color);
-                    if badge {
-                        p.circle_filled(c + egui::vec2(11.0, -9.0), 4.0, ACCENT);
-                    }
-                }
-                p.text(egui::pos2(rect.center().x, rect.bottom() - 14.0), egui::Align2::CENTER_CENTER, name, egui::FontId::proportional(10.5), color);
-                if resp.clicked() {
-                    self.page = page;
-                }
-            }
+        ui.add_space(18.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("ϟ").size(34.0).strong().color(ACCENT));
+            ui.vertical(|ui| {
+                ui.label(RichText::new("Swift").size(21.0).strong().color(TEXT));
+                ui.label(RichText::new("Launcher").size(14.0).color(MUTED));
+            });
+        });
+        ui.add_space(30.0);
+        let badge = self.update_available();
+        for (page, name, glyph) in [(Page::Home, "Home", "⌂"), (Page::Mods, "Explore", "◈"), (Page::Settings, "Settings", "⚙")] {
+            let selected = self.page == page;
+            let fill = if selected { Color32::from_rgb(48, 36, 91) } else { Color32::TRANSPARENT };
+            let color = if selected { TEXT } else { MUTED };
+            let response = ui.add_sized([ui.available_width(), 48.0],
+                egui::Button::new(RichText::new(format!("{}   {}", glyph, name)).size(15.0).color(color))
+                    .fill(fill).stroke(egui::Stroke::NONE).corner_radius(12));
+            if response.clicked() { self.page = page; }
+            if page == Page::Settings && badge { ui.label(RichText::new("Update available").size(10.0).color(ACCENT)); }
+            ui.add_space(5.0);
+        }
+        ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+            ui.label(RichText::new(format!("v{}", APP_VERSION)).size(11.0).color(MUTED));
         });
     }
 
-    /// Big picture area on wide windows: what you are about to play, and the one button.
     fn hero(&mut self, ui: &mut egui::Ui) {
         let rect = ui.max_rect();
         let profile_rect = egui::Rect::from_min_size(egui::pos2(rect.right() - 132.0, rect.top() + 18.0), egui::vec2(112.0, 34.0));
         if ui.put(profile_rect, egui::Button::new("Profiles").corner_radius(8)).clicked() { self.profiles_open = true; }
         let mut mesh = egui::Mesh::default();
-        let (top, bottom) = (Color32::from_rgb(26, 48, 40), Color32::from_rgb(14, 16, 20));
+        let (top, bottom) = (Color32::from_rgb(35, 25, 72), Color32::from_rgb(13, 11, 25));
         let i = mesh.vertices.len() as u32;
-        for (pos, col) in [(rect.left_top(), top), (rect.right_top(), Color32::from_rgb(20, 34, 44)), (rect.right_bottom(), bottom), (rect.left_bottom(), bottom)] {
+        for (pos, col) in [(rect.left_top(), top), (rect.right_top(), Color32::from_rgb(27, 20, 56)), (rect.right_bottom(), bottom), (rect.left_bottom(), bottom)] {
             mesh.vertices.push(egui::epaint::Vertex { pos, uv: egui::epaint::WHITE_UV, color: col });
         }
         mesh.indices.extend([i, i + 1, i + 2, i, i + 2, i + 3]);
         ui.painter().add(mesh);
-        // Layered pixel terrain and a softly animated emerald atmosphere.
+        // Layered pixel terrain and a softly animated violet atmosphere.
         let time = ui.input(|i| i.time) as f32;
         if self.game_process.is_none() {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(40));
@@ -899,7 +883,7 @@ impl App {
                 let wave = ((n as f32 * 1.45 + layer as f32 * 2.0).sin() * 0.5 + 0.5) * rect.height() * 0.09;
                 let height = block * (1.0 + ((n * 7 + layer * 3) % 5) as f32 * 0.65) + wave;
                 let shade = layer as u8 * 5;
-                let color = Color32::from_rgb(8 + shade, 22 + shade * 2, 25 + shade);
+                let color = Color32::from_rgb(19 + shade, 13 + shade, 39 + shade * 2);
                 let terrain = egui::Rect::from_min_size(
                     egui::pos2(x, base_y - height),
                     egui::vec2(block + 2.0, height + rect.height() * 0.4),
@@ -910,7 +894,7 @@ impl App {
                         egui::pos2(x - block * 0.2, base_y - height - block * 0.55),
                         egui::vec2(block * 1.4, block * 0.72),
                     );
-                    painter.rect_filled(crown, 2, Color32::from_rgb(15, 48, 39));
+                    painter.rect_filled(crown, 2, Color32::from_rgb(47, 30, 91));
                 }
             }
         }
@@ -1060,8 +1044,47 @@ impl App {
     }
 
     fn home(&mut self, ui: &mut egui::Ui) {
-        self.home_top(ui);
-        self.home_body(ui);
+        self.hero(ui);
+        ui.add_space(14.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("YOUR PROFILES").size(12.0).strong().color(MUTED));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.small_button(RichText::new("Manage profiles →").color(ACCENT)).clicked() { self.profiles_open = true; }
+            });
+        });
+        ui.add_space(7.0);
+        egui::Grid::new("swift_profile_cards").num_columns(2).spacing([10.0, 8.0]).show(ui, |ui| {
+            card(ui, None, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("▧").size(25.0).color(ACCENT));
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new("Swift Fabric Profile").strong().color(TEXT));
+                        let detail = self.status.as_ref().map(|s| format!("Minecraft {} · Fabric", s.game_version)).unwrap_or_else(|| "Not installed".into());
+                        ui.label(RichText::new(detail).small().color(MUTED));
+                    });
+                });
+                ui.horizontal(|ui| {
+                    if ui.small_button("Explore").clicked() { self.page = Page::Mods; }
+                    if ui.small_button("Settings").clicked() { self.page = Page::Settings; }
+                });
+            });
+            card(ui, None, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("▦").size(25.0).color(ACCENT));
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new("Modpacks").strong().color(TEXT));
+                        ui.label(RichText::new(format!("{} installed", self.modpack_installed.len())).small().color(MUTED));
+                    });
+                });
+                ui.horizontal(|ui| {
+                    if ui.small_button("Explore").clicked() { self.page = Page::Mods; }
+                    if ui.small_button("Manage").clicked() { self.page = Page::Mods; }
+                });
+            });
+            ui.end_row();
+        });
+        if self.status.is_none() { ui.add_space(8.0); self.home_body(ui); }
+        else { ui.add_space(12.0); self.mods_page(ui); }
     }
 
     fn home_top(&mut self, ui: &mut egui::Ui) {
@@ -1193,28 +1216,25 @@ impl App {
     /// Pinned at the bottom of the Home page so Install is always reachable on short screens.
     fn action_bar(&mut self, ui: &mut egui::Ui) {
         let busy = self.busy.is_some();
-        if busy || self.progress > 0.0 {
-            ui.add(egui::ProgressBar::new(self.progress).fill(ACCENT).show_percentage());
+        if busy || self.progress > 0.0 { ui.add(egui::ProgressBar::new(self.progress).fill(ACCENT).show_percentage()); }
+        if self.status.is_none() {
+            let ready = matches!(self.versions, Versions::Ready(_)) && !self.selected.is_empty();
+            let install = primary_button(if busy { "Installing..." } else { "Install Swift" }).min_size(egui::vec2(ui.available_width(), 48.0));
+            if ui.add_enabled(ready && !busy, install).clicked() { self.start_install(); }
+        } else {
+            let running = self.game_process.is_some();
+            let label = if self.busy == Some(Task::Launch) { "Starting Minecraft..." } else if running { "STOP" } else { "▶  PLAY" };
+            let launch = egui::Button::new(RichText::new(label).size(21.0).strong().color(Color32::WHITE))
+                .fill(if running { BAD } else { ACCENT }).corner_radius(14).min_size(egui::vec2(ui.available_width(), 54.0));
+            if ui.add_enabled(!busy, launch).clicked() {
+                if running { self.confirm_stop = true; } else { self.start_launch(); }
+            }
+            ui.add_space(5.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("or explore other profiles and modpacks").size(11.5).color(MUTED));
+                if ui.small_button(RichText::new("Explore →").color(ACCENT)).clicked() { self.page = Page::Mods; }
+            });
         }
-        let ready = matches!(self.versions, Versions::Ready(_)) && !self.selected.is_empty();
-        let label = if self.status.is_some() { "Update Swift" } else { "Install Swift" };
-        ui.horizontal(|ui| {
-            let install = primary_button(label).min_size(egui::vec2((ui.available_width() - 10.0).max(120.0), 38.0));
-            if ui.add_enabled(ready && !busy, install).clicked() {
-                self.start_install();
-            }
-            if self.status.is_some() {
-                let running = self.game_process.is_some();
-                let launch_label = if self.busy == Some(Task::Launch) { "Starting Minecraft..." } else if running { "Stop" } else { "Play" };
-                let launch = egui::Button::new(RichText::new(launch_label).size(14.0).color(if running { Color32::WHITE } else { INK }))
-                    .fill(if running { BAD } else { ACCENT })
-                    .corner_radius(8)
-                    .min_size(egui::vec2((ui.available_width()).max(120.0), 38.0));
-                if ui.add_enabled(!busy, launch).clicked() {
-                    if running { self.confirm_stop = true; } else { self.start_launch(); }
-                }
-            }
-        });
         if self.confirm_stop {
             card(ui, Some("Stop Minecraft?"), |ui| {
                 ui.label(RichText::new("Force-stopping can interrupt saving and may lose unsaved world progress. Close Minecraft normally if possible.").color(WARN).small());
@@ -1224,20 +1244,9 @@ impl App {
                 });
             });
         }
-        if self.busy.is_none() && self.game_process.is_none() && self.last_error.is_none() && self.progress >= 1.0 {
-            ui.label(RichText::new("Minecraft is installed. Choose an offline player name and launch directly here.").color(ACCENT));
-        }
-        if self.busy == Some(Task::Launch) {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label(RichText::new("Starting Minecraft... this can take a moment.").color(MUTED).small());
-            });
-        } else if self.game_process.is_some() {
-            ui.label(RichText::new("Minecraft is running. Use Stop to close the game.").color(ACCENT).small());
-        }
-        if let Some(e) = &self.last_error {
-            ui.label(RichText::new(e).color(BAD).small());
-        }
+        if self.busy == Some(Task::Launch) { ui.horizontal(|ui| { ui.spinner(); ui.label(RichText::new("Starting Minecraft...").color(MUTED).small()); }); }
+        else if self.game_process.is_some() { ui.label(RichText::new("Minecraft is running.").color(ACCENT).small()); }
+        if let Some(e) = &self.last_error { ui.label(RichText::new(e).color(BAD).small()); }
     }
 
     fn mods_page(&mut self, ui: &mut egui::Ui) {
@@ -1812,62 +1821,45 @@ impl eframe::App for App {
         self.drain();
         let ctx = ui.ctx().clone();
         self.fit_window(&ctx);
-        if self.page == Page::Mods {
-            self.ensure_mods();
-        }
-
+        if self.page == Page::Mods { self.ensure_mods(); }
         let wide = ui.available_width() >= 720.0;
         if wide {
-            egui::Panel::left("nav").exact_size(92.0).resizable(false).frame(egui::Frame::new().fill(Color32::from_rgb(17, 19, 24)).inner_margin(egui::Margin::symmetric(10, 12))).show(ui, |ui| self.sidebar(ui));
-            if self.page == Page::Home {
-                egui::Panel::right("side")
-                    .exact_size(340.0)
-                    .resizable(false)
-                    .frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::symmetric(12, 10)).stroke(egui::Stroke::new(1.0, BORDER)))
-                    .show(ui, |ui| {
-                        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| self.home_body(ui));
-                    });
-                egui::CentralPanel::default().frame(egui::Frame::new().fill(BG)).show(ui, |ui| self.hero(ui));
-            } else {
-                egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::symmetric(24, 12))).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.button("Profiles").clicked() { self.profiles_open = true; }
-                        });
-                    });
-                    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                        ui.set_max_width(ui.available_width().min(900.0));
-                        match self.page {
-                            Page::Mods => self.mods_page(ui),
-                            _ => self.settings_page(ui),
-                        }
+            egui::Panel::left("nav").exact_size(205.0).resizable(false)
+                .frame(egui::Frame::new().fill(Color32::from_rgb(17, 14, 31)).inner_margin(egui::Margin::symmetric(14, 14)))
+                .show(ui, |ui| self.sidebar(ui));
+            egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::symmetric(22, 16))).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button(RichText::new(format!("◉  {}", self.offline_username)).color(TEXT)).clicked() { self.profiles_open = true; }
                     });
                 });
-            }
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                    ui.set_max_width(ui.available_width().min(1250.0));
+                    match self.page {
+                        Page::Home => self.home(ui),
+                        Page::Mods => self.mods_page(ui),
+                        Page::Settings => self.settings_page(ui),
+                    }
+                });
+            });
             self.profiles_window(&ctx);
             return;
         }
-
-        let bar_frame = |top: bool| {
-            egui::Frame::new().fill(BG).inner_margin(egui::Margin::symmetric(14, 8)).stroke(egui::Stroke::new(if top { 0.0 } else { 1.0 }, BORDER))
-        };
+        let bar_frame = |top: bool| egui::Frame::new().fill(BG).inner_margin(egui::Margin::symmetric(14, 8))
+            .stroke(egui::Stroke::new(if top { 0.0 } else { 1.0 }, BORDER));
         egui::Panel::top("header").frame(bar_frame(true)).show(ui, |ui| self.header(ui));
-        if self.page == Page::Home {
-            egui::Panel::bottom("action").frame(bar_frame(false)).show(ui, |ui| self.action_bar(ui));
-        }
         egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::symmetric(14, 6))).show(ui, |ui| {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                ui.add_space(2.0);
                 match self.page {
                     Page::Home => self.home(ui),
                     Page::Mods => self.mods_page(ui),
                     Page::Settings => self.settings_page(ui),
                 }
-                ui.add_space(6.0);
             });
         });
         self.profiles_window(&ctx);
     }
+
 }
 
 fn main() -> eframe::Result {

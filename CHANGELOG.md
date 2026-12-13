@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.6.0
+
+- Reworked the desktop interface with Swift purple branding, a dedicated left navigation rail, account access in the top-right, and a larger Play/Stop action.
+- Added profile overview cards with Explore and Settings shortcuts, plus an Explore entry beneath the main Play action.
+- Brought the existing Modrinth content browser onto the home screen after installation while preserving the dedicated Explore page and existing download/install flows.
+- Retained the initial setup controls for users who have not installed the Swift profile yet.
+
 ## 1.5.0
 
 - Added a Profiles window for managing the local offline player profile and saving the player name.
