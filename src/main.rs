@@ -1834,8 +1834,10 @@ impl eframe::App for App {
 
     fn profiles_window(&mut self, ctx: &egui::Context) {
         if !self.profiles_open { return; }
+        let mut open = self.profiles_open;
+        let mut save_offline = false;
         egui::Window::new("Profiles")
-            .open(&mut self.profiles_open)
+            .open(&mut open)
             .collapsible(false)
             .resizable(false)
             .default_width(360.0)
@@ -1851,12 +1853,14 @@ impl eframe::App for App {
                 ui.label(RichText::new("Offline profile").strong().color(TEXT));
                 ui.label(RichText::new("Works without an online account.").color(MUTED).small());
                 ui.text_edit_singleline(&mut self.offline_username);
-                if ui.button("Save offline profile").clicked() {
-                    self.remember_choices();
-                    self.notice = Some(Notice { good: true, text: format!("Offline profile saved as {}.", self.offline_username) });
-                    self.profiles_open = false;
-                }
+                if ui.button("Save offline profile").clicked() { save_offline = true; }
             });
+        self.profiles_open = open;
+        if save_offline {
+            self.remember_choices();
+            self.notice = Some(Notice { good: true, text: format!("Offline profile saved as {}.", self.offline_username) });
+            self.profiles_open = false;
+        }
     }
 }
 
