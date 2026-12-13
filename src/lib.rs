@@ -643,7 +643,7 @@ fn install_mods(net: &Net, cfg: &Config, game_dir: &Path, game: &str, slugs: &[S
     progress(0.15);
     let mut installed = Vec::new();
     for (i, v) in chosen.iter().enumerate() {
-        let (name, fresh) = download_verified(net, primary_file(v)?, &mods_dir)?;
+        let (name, fresh) = download_verified(net, primary_file(v)?, &mods_dir, log)?;
         log(&format!("  {} {}", if fresh { "+ downloaded" } else { "= up to date" }, name));
         installed.push(name);
         progress(0.15 + 0.7 * (i + 1) as f32 / chosen.len().max(1) as f32);
