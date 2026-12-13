@@ -981,6 +981,14 @@ impl App {
         self.notice_banner(ui);
         self.update_banner(ui);
 
+        card(ui, Some("Microsoft account"), |ui| {
+            ui.label(RichText::new("Sign in securely through your web browser.").color(MUTED).small());
+            if ui.add(primary_button("Sign in with Microsoft")).clicked() {
+                ui.ctx().open_url(egui::OpenUrl::new_tab("https://login.live.com/"));
+            }
+            ui.label(RichText::new("This currently opens Microsoft's sign-in page. Linking the account to Minecraft is a separate authentication step.").color(MUTED).small());
+        });
+
         if !self.launcher_found() {
             card(ui, None, |ui| {
                 ui.label(RichText::new("Minecraft Launcher not set up yet").color(WARN));
