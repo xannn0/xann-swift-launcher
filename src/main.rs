@@ -538,7 +538,6 @@ fn setup_style(ctx: &egui::Context) {
     v.window_fill = Color32::from_rgb(10, 14, 18);
     v.extreme_bg_color = Color32::from_rgb(6, 9, 13);
     v.faint_bg_color = Color32::from_rgb(22, 29, 36);
-    v.code_bg_color = Color32::from_rgb(12, 18, 23);
     v.selection.bg_fill = ACCENT.linear_multiply(0.42);
     v.hyperlink_color = ACCENT;
     v.widgets.noninteractive.bg_fill = Color32::from_rgb(17, 23, 29);
