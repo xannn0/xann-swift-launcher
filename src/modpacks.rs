@@ -269,6 +269,30 @@ pub fn launch_offline(mc_dir: &Path, pack: &InstalledModpack, username: &str) ->
     child.spawn().map_err(|e| format!("Could not start modpack: {}", e))
 }
 
+/// Removes only a verified Swift-managed instance; unrelated folders are never deleted.
+pub fn remove_installed(mc_dir: &Path, pack: &InstalledModpack) -> Res<()> {
+    if pack.slug.is_empty() || !pack.slug.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        || !valid_game_version(&pack.minecraft_version) {
+        return Err("Invalid modpack identity; refusing to remove files.".into());
+    }
+    let instances = mc_dir.join("instances");
+    let instance = instances.join(format!("{}-{}", pack.slug, pack.minecraft_version.replace('.', "-")));
+    let metadata_path = instance.join("swift_modpack.json");
+    let metadata: Value = fs::read(&metadata_path)
+        .map_err(|e| format!("Could not verify installed modpack: {}", e))
+        .and_then(|b| serde_json::from_slice(&b).map_err(|e| format!("Modpack metadata is invalid: {}", e)))?;
+    if metadata["slug"].as_str() != Some(pack.slug.as_str())
+        || metadata["minecraft_version"].as_str() != Some(pack.minecraft_version.as_str()) {
+        return Err("The selected folder does not match this modpack; refusing to remove it.".into());
+    }
+    let root = fs::canonicalize(&instances).map_err(|e| format!("Could not verify instances folder: {}", e))?;
+    let target = fs::canonicalize(&instance).map_err(|e| format!("Could not verify modpack folder: {}", e))?;
+    if target.parent() != Some(root.as_path()) {
+        return Err("Modpack folder is outside the instances directory; refusing to remove it.".into());
+    }
+    fs::remove_dir_all(&target).map_err(|e| format!("Could not remove modpack: {}", e))
+}
+
 pub fn list_installed(mc_dir: &Path) -> Vec<InstalledModpack> {
     let root = mc_dir.join("instances");
     let mut found = Vec::new();

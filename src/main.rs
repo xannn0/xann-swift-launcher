@@ -39,6 +39,8 @@ enum Msg {
     ResourceDone { result: Res<Option<resource_packs::InstalledPack>> },
     ModpackHits { reset: bool, game: String, result: Res<(Vec<modpacks::ModpackHit>, u32)> },
     ModpackDone { result: Res<modpacks::InstalledModpack> },
+    ModpackActivity(String),
+    ModpackRemoved { slug: String, result: Res<()> },
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -110,6 +112,7 @@ struct App {
     last_error: Option<String>,
     status: Option<Status>,
     confirm_remove: bool,
+    confirm_stop: bool,
     // mod browser
     mod_query: String,
     mod_hits: Vec<ModHit>,
@@ -138,6 +141,7 @@ struct App {
     modpack_loading: bool,
     modpack_error: Option<String>,
     modpack_busy: Option<String>,
+    modpack_activity: Option<String>,
     modpack_installed: Vec<modpacks::InstalledModpack>,
     // updates
     settings: Settings,
@@ -192,6 +196,7 @@ impl App {
             log: Vec::new(),
             last_error: None,
             confirm_remove: false,
+            confirm_stop: false,
             mod_query: String::new(),
             mod_hits: Vec::new(),
             mod_total: 0,
@@ -219,6 +224,7 @@ impl App {
             modpack_loading: false,
             modpack_error: None,
             modpack_busy: None,
+            modpack_activity: None,
             modpack_installed: Vec::new(),
             can_update: update::self_exe().and_then(|p| update::check_writable(&p)),
             upd: Upd::Idle,
@@ -385,6 +391,7 @@ impl App {
     }
 
     fn stop_game(&mut self) {
+        self.confirm_stop = false;
         if let Some(mut child) = self.game_process.take() {
             match child.kill() {
                 Ok(()) => { let _ = child.wait(); self.log.push("Minecraft stopped.".into()); }
@@ -533,8 +540,16 @@ impl App {
                         Err(e) => { self.modpack_game = game; self.modpack_error = Some(e); }
                     }
                 }
+                Msg::ModpackActivity(message) => self.modpack_activity = Some(message),
+                Msg::ModpackRemoved { slug: _, result } => {
+                    self.modpack_busy = None;
+                    self.modpack_activity = None;
+                    if let Err(e) = result { self.modpack_error = Some(e); }
+                    self.modpack_installed = modpacks::list_installed(&self.mc_dir);
+                }
                 Msg::ModpackDone { result } => {
                     self.modpack_busy = None;
+                    self.modpack_activity = None;
                     match result { Ok(_) => self.modpack_error = None, Err(e) => self.modpack_error = Some(e) }
                     self.modpack_installed = modpacks::list_installed(&self.mc_dir);
                 }
@@ -808,7 +823,9 @@ impl App {
         ui.painter().add(mesh);
         // Layered pixel terrain and a softly animated emerald atmosphere.
         let time = ui.input(|i| i.time) as f32;
-        ui.ctx().request_repaint_after(std::time::Duration::from_millis(40));
+        if self.game_process.is_none() {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(40));
+        }
         let painter = ui.painter();
         let block = (rect.width() / 30.0).clamp(16.0, 34.0);
         for layer in 0..3 {
@@ -998,13 +1015,6 @@ impl App {
     }
 
     fn home_body(&mut self, ui: &mut egui::Ui) {
-        card(ui, Some("Microsoft account"), |ui| {
-            ui.label(RichText::new("Sign in through Microsoft's official website.").color(MUTED).small());
-            if ui.add(primary_button("Continue with Microsoft")).clicked() {
-                ui.ctx().open_url(egui::OpenUrl::new_tab("https://login.live.com/"));
-            }
-            ui.label(RichText::new("Account linking is not available yet; this button only opens the official sign-in page.").color(MUTED).small());
-        });
         let busy = self.busy.is_some();
         let mut retry = false;
         card(ui, Some("Setup"), |ui| {
@@ -1137,10 +1147,19 @@ impl App {
                     .corner_radius(8)
                     .min_size(egui::vec2((ui.available_width()).max(120.0), 38.0));
                 if ui.add_enabled(!busy, launch).clicked() {
-                    if running { self.stop_game(); } else { self.start_launch(); }
+                    if running { self.confirm_stop = true; } else { self.start_launch(); }
                 }
             }
         });
+        if self.confirm_stop {
+            card(ui, Some("Stop Minecraft?"), |ui| {
+                ui.label(RichText::new("Force-stopping can interrupt saving and may lose unsaved world progress. Close Minecraft normally if possible.").color(WARN).small());
+                ui.horizontal(|ui| {
+                    if ui.button("Cancel").clicked() { self.confirm_stop = false; }
+                    if ui.add(egui::Button::new("Stop anyway").fill(BAD)).clicked() { self.stop_game(); }
+                });
+            });
+        }
         if self.busy.is_none() && self.game_process.is_none() && self.last_error.is_none() && self.progress >= 1.0 {
             ui.label(RichText::new("Minecraft is installed. Choose an offline player name and launch directly here.").color(ACCENT));
         }
@@ -1294,13 +1313,33 @@ impl App {
     fn start_modpack_install(&mut self, slug: String, title: String) {
         if self.modpack_busy.is_some() { return; }
         self.modpack_busy = Some(slug.clone());
+        self.modpack_activity = Some("Preparing modpack installation...".into());
         self.modpack_error = None;
         let mc_dir = self.mc_dir.clone();
         let requested_game = self.target_game();
         let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
         thread::spawn(move || {
-            let result = modpacks::install(&Net::new(), &Config::from_env(), &mc_dir, &slug, &title, &requested_game, &|_| {});
+            let (progress_tx, progress_ctx) = (tx.clone(), ctx.clone());
+            let log = move |message: &str| {
+                let _ = progress_tx.send(Msg::ModpackActivity(message.to_string()));
+                progress_ctx.request_repaint();
+            };
+            let result = modpacks::install(&Net::new(), &Config::from_env(), &mc_dir, &slug, &title, &requested_game, &log);
             let _ = tx.send(Msg::ModpackDone { result });
+            ctx.request_repaint();
+        });
+    }
+
+    fn start_modpack_remove(&mut self, pack: modpacks::InstalledModpack) {
+        if self.modpack_busy.is_some() || self.game_process.is_some() { return; }
+        self.modpack_busy = Some(pack.slug.clone());
+        self.modpack_activity = Some(format!("Removing {}...", pack.title));
+        self.modpack_error = None;
+        let mc_dir = self.mc_dir.clone();
+        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+        thread::spawn(move || {
+            let result = modpacks::remove_installed(&mc_dir, &pack);
+            let _ = tx.send(Msg::ModpackRemoved { slug: pack.slug, result });
             ctx.request_repaint();
         });
     }
@@ -1338,6 +1377,7 @@ impl App {
         if let Some(error) = &self.modpack_error { ui.label(RichText::new(error).color(BAD).small()); }
         if !self.modpack_installed.is_empty() {
             let mut launch = None;
+            let mut remove = None;
             card(ui, Some("Installed modpacks"), |ui| {
                 for pack in &self.modpack_installed {
                     ui.horizontal(|ui| {
@@ -1349,11 +1389,18 @@ impl App {
                             if ui.add_enabled(self.busy.is_none() && self.game_process.is_none(), egui::Button::new("Play").fill(ACCENT).corner_radius(8)).clicked() {
                                 launch = Some(pack.clone());
                             }
+                            if ui.add_enabled(self.modpack_busy.is_none() && self.game_process.is_none(), egui::Button::new("Remove")).clicked() {
+                                remove = Some(pack.clone());
+                            }
                         });
                     });
                 }
             });
             if let Some(pack) = launch { self.start_modpack_launch(pack); }
+            if let Some(pack) = remove { self.start_modpack_remove(pack); }
+        }
+        if let Some(activity) = &self.modpack_activity {
+            ui.horizontal(|ui| { ui.spinner(); ui.label(RichText::new(activity).color(MUTED).small()); });
         }
         let mut install = None;
         for pack in &self.modpack_hits {
