@@ -182,8 +182,8 @@ impl App {
             mc_dir,
             versions: Versions::Loading,
             selected: String::new(),
-            offline_username: "Player".to_string(),
-            ram: recommended_ram,
+            offline_username: settings.player_name.clone(),
+            ram: settings.ram_gb.unwrap_or(recommended_ram),
             recommended_ram,
             mods: MODS.iter().map(|m| ModChoice { slug: m.0, label: m.1, about: m.2, on: true }).collect(),
             busy: None,
@@ -349,6 +349,7 @@ impl App {
         let mut opt = Options::new(self.mc_dir.clone());
         opt.version = Some(version);
         opt.ram = Some(self.ram);
+        self.remember_choices();
         opt.mods = self.mods.iter().filter(|m| m.on).map(|m| m.slug.to_string()).collect();
         self.begin(Task::Install);
         let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
@@ -374,14 +375,26 @@ impl App {
             return;
         }
         let username = self.offline_username.clone();
+        let ram = self.ram;
+        self.remember_choices();
         let dir = self.mc_dir.clone();
         self.begin(Task::Launch);
         let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
         thread::spawn(move || {
-            let result = launch_offline(&dir, &username);
+            let result = launch_offline(&dir, &username, ram);
             let _ = tx.send(Msg::Launched(result));
             ctx.request_repaint();
         });
+    }
+
+    /// Keeps the player name and memory choice for the next time the launcher opens.
+    fn remember_choices(&mut self) {
+        self.settings.player_name = self.offline_username.clone();
+        // An untouched slider keeps following the recommendation.
+        self.settings.ram_gb = (self.ram != self.recommended_ram).then_some(self.ram);
+        if let Err(e) = settings::save(&self.settings) {
+            self.log.push(format!("Could not save your settings: {}", e));
+        }
     }
 
     fn stop_game(&mut self) {
@@ -1308,11 +1321,13 @@ impl App {
     fn start_modpack_launch(&mut self, pack: modpacks::InstalledModpack) {
         if self.busy.is_some() || self.game_process.is_some() { return; }
         let username = self.offline_username.clone();
+        let ram = self.ram;
+        self.remember_choices();
         let mc_dir = self.mc_dir.clone();
         self.begin(Task::Launch);
         let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
         thread::spawn(move || {
-            let result = modpacks::launch_offline(&mc_dir, &pack, &username);
+            let result = modpacks::launch_offline(&mc_dir, &pack, &username, ram);
             let _ = tx.send(Msg::Launched(result));
             ctx.request_repaint();
         });
