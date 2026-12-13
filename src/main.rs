@@ -818,6 +818,10 @@ impl App {
                 ui.label(RichText::new("Swift Launcher").size(20.0).strong().color(TEXT));
                 ui.label(RichText::new("MINECRAFT PERFORMANCE CLIENT").size(9.0).color(MUTED));
             });
+            ui.add_space(24.0);
+            if tab(ui, "Home", self.page == Page::Home, false) { self.page = Page::Home; }
+            if tab(ui, "Explore", self.page == Page::Mods, false) { self.page = Page::Mods; }
+            if tab(ui, "Settings", self.page == Page::Settings, self.update_available()) { self.page = Page::Settings; }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let account = if self.offline_username.trim().is_empty() { "Account" } else { self.offline_username.trim() };
                 if ui.button(RichText::new(format!("◉  {}  ▾", account)).color(TEXT)).clicked() {
