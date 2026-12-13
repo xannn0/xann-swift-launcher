@@ -72,8 +72,8 @@ fn manifest_loader(manifest: &Value) -> Res<(String, String, String)> {
     let game = manifest["dependencies"]["minecraft"].as_str()
         .ok_or("Modpack manifest is missing its Minecraft version.")?.to_string();
     if !valid_game_version(&game) { return Err("Modpack contains an invalid Minecraft version.".into()); }
-    for loader in ["fabric", "quilt", "forge", "neoforge"] {
-        if let Some(version) = manifest["dependencies"][loader].as_str() {
+    for (key, loader) in [("fabric-loader", "fabric"), ("quilt-loader", "quilt"), ("forge", "forge"), ("neoforge", "neoforge")] {
+        if let Some(version) = manifest["dependencies"][key].as_str() {
             if !version.is_empty() { return Ok((game, loader.to_string(), version.to_string())); }
         }
     }
