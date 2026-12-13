@@ -1783,7 +1783,8 @@ impl App {
             .resizable(false)
             .default_width(360.0)
             .show(ctx, |ui| {
-                ui.label(RichText::new("Choose how to sign in to Swift Launcher.").color(MUTED));
+                ui.label(RichText::new("Choose a Minecraft profile.").color(MUTED));
+                ui.label(RichText::new("Only offline profiles are available right now. Online sign-in will be enabled after the OAuth apps are registered.").color(MUTED).small());
                 ui.add_space(8.0);
                 ui.add_enabled(false, egui::Button::new("Continue with Microsoft").fill(ACCENT));
                 ui.label(RichText::new("Microsoft sign-in needs Swift Launcher’s registered application ID before it can be enabled.").color(WARN).small());
@@ -1792,7 +1793,7 @@ impl App {
                 ui.label(RichText::new("Ely.by sign-in also needs its own OAuth application registration.").color(MUTED).small());
                 ui.separator();
                 ui.label(RichText::new("Offline profile").strong().color(TEXT));
-                ui.label(RichText::new("Works without an online account.").color(MUTED).small());
+                ui.label(RichText::new("Use a local player name without Microsoft or Ely.by authentication.").color(MUTED).small());
                 ui.text_edit_singleline(&mut self.offline_username);
                 if ui.button("Save offline profile").clicked() { save_offline = true; }
             });
@@ -1829,6 +1830,11 @@ impl eframe::App for App {
                 egui::CentralPanel::default().frame(egui::Frame::new().fill(BG)).show(ui, |ui| self.hero(ui));
             } else {
                 egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::symmetric(24, 12))).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button("Profiles").clicked() { self.profiles_open = true; }
+                        });
+                    });
                     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                         ui.set_max_width(ui.available_width().min(900.0));
                         match self.page {
