@@ -32,7 +32,7 @@ jobs:
         env:
           REQUESTED_TAG: ${{ inputs.release_tag }}
         run: |
-          cargo_version=$(grep -m1 '^version' Cargo.toml | sed -E 's/^version *= *"([^"]+)".*/\\1/')
+          cargo_version=$(grep -m1 '^version' Cargo.toml | sed -E 's/^version *= *"([^"]+)".*/\1/')
           if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
             tag="${REQUESTED_TAG#v}"
           else
@@ -54,14 +54,14 @@ jobs:
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item target/release/swift-launcher.exe dist/swift-launcher-windows-x64.exe
           Copy-Item target/release/swift-launcher-cli.exe dist/swift-launcher-cli-windows-x64.exe
-          $version = (Select-String -Path Cargo.toml -Pattern '^version\\s*=\\s*"([^"]+)"').Matches.Groups[1].Value
+          $version = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"').Matches.Groups[1].Value
           "APP_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - name: Install Inno Setup
         run: choco install innosetup --yes --no-progress
       - name: Build Windows installer
         shell: pwsh
         run: |
-          $iscc = "${env:ProgramFiles(x86)}\\Inno Setup 6\\ISCC.exe"
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\\ISCC.exe"
           if (!(Test-Path $iscc)) { throw "Inno Setup compiler not found at $iscc" }
           & $iscc "/DAppVersion=$env:APP_VERSION" "installer/SwiftLauncher.iss"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -105,7 +105,7 @@ jobs:
             $0 ~ "^## " v "([[:space:]]|$)" { found=1; next }
             found && /^## / { exit }
             found { print }
-          ' CHANGELOG.md | sed -e :a -e '/^\\n*$/{$d;N;ba' -e '}' > release-notes.md
+          ' CHANGELOG.md | sed -e :a -e '/^\n*$/{$d;N;ba' -e '}' > release-notes.md
           if [ ! -s release-notes.md ]; then
             echo "::error::No matching '## $version' section in CHANGELOG.md."
             exit 1
@@ -140,7 +140,7 @@ jobs:
           script: |
             const fs = require('fs');
             const cargo = fs.readFileSync('Cargo.toml', 'utf8');
-            const match = cargo.match(/^version\\s*=\\s*"([^"]+)"/m);
+            const match = cargo.match(/^version\s*=\s*"([^"]+)"/m);
             if (!match) {
               core.setFailed('Could not read package version from Cargo.toml.');
               return;
@@ -171,7 +171,7 @@ jobs:
             $0 ~ "^## " v "([[:space:]]|$)" { found=1; next }
             found && /^## / { exit }
             found { print }
-          ' CHANGELOG.md | sed -e :a -e '/^\\n*$/{$d;N;ba' -e '}' > release-notes.md
+          ' CHANGELOG.md | sed -e :a -e '/^\n*$/{$d;N;ba' -e '}' > release-notes.md
           if [ ! -s release-notes.md ]; then
             echo "::error::No matching '## $RELEASE_VERSION' section in CHANGELOG.md."
             exit 1
