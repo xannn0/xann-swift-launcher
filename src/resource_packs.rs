@@ -71,10 +71,10 @@ fn save_installed(game_dir: &Path, packs: &[InstalledPack]) -> Res<()> {
 /// Searches Modrinth for resource packs compatible with the selected Minecraft version.
 pub fn search(net: &Net, cfg: &Config, query: &str, game: &str, offset: u32) -> Res<(Vec<ResourcePack>, u32)> {
     if !valid_game_version(game) {
-        return Err(format!("\\"{}\\" is not a valid Minecraft version.", game));
+        return Err(format!("\"{}\" is not a valid Minecraft version.", game));
     }
     let query: String = query.chars().filter(|c| !c.is_control()).take(80).collect();
-    let facets = format!("[[\\"project_type:resourcepack\\"],[\\"versions:{}\\"]]", game);
+    let facets = format!("[[\"project_type:resourcepack\"],[\"versions:{}\"]]", game);
     let url = format!("{}/v2/search?query={}&facets={}&index={}&limit=20&offset={}",
         cfg.modrinth_api, pct(query.trim()), pct(&facets),
         if query.trim().is_empty() { "downloads" } else { "relevance" }, offset);
@@ -92,7 +92,7 @@ pub fn search(net: &Net, cfg: &Config, query: &str, game: &str, offset: u32) -> 
 
 /// Downloads the newest stable compatible release and verifies its published SHA-512.
 pub fn install(net: &Net, cfg: &Config, game_dir: &Path, game: &str, slug: &str, title: &str) -> Res<InstalledPack> {
-    if !valid_game_version(game) { return Err(format!("\\"{}\\" is not a valid Minecraft version.", game)); }
+    if !valid_game_version(game) { return Err(format!("\"{}\" is not a valid Minecraft version.", game)); }
     if slug.is_empty() || !slug.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
         return Err("Invalid Modrinth project identifier.".into());
     }
