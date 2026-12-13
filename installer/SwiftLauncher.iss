@@ -27,12 +27,10 @@ RestartApplications=no
 Source: "..\dist\swift-launcher-windows-x64.exe"; DestDir: "{app}"; DestName: "swift-launcher.exe"; Flags: ignoreversion
 Source: "..\dist\swift-launcher-cli-windows-x64.exe"; DestDir: "{app}"; DestName: "swift-launcher-cli.exe"; Flags: ignoreversion
 
-[Tasks]
-Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Additional shortcuts:"; Flags: unchecked
 
 [Icons]
 Name: "{group}\Swift Launcher"; Filename: "{app}\swift-launcher.exe"
-Name: "{autodesktop}\Swift Launcher"; Filename: "{app}\swift-launcher.exe"; Tasks: desktopicon
+Name: "{autodesktop}\Swift Launcher"; Filename: "{app}\swift-launcher.exe"
 
 [Run]
 Filename: "{app}\swift-launcher.exe"; Description: "Launch Swift Launcher"; Flags: postinstall nowait skipifsilent
