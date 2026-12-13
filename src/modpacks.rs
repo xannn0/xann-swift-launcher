@@ -164,7 +164,10 @@ pub fn install(net: &Net, cfg: &Config, mc_dir: &Path, slug: &str, title: &str, 
     if !filename.to_ascii_lowercase().ends_with(".mrpack") { return Err("Modrinth did not provide a .mrpack archive.".into()); }
     let url = file["url"].as_str().ok_or("Modpack download URL is missing.")?;
     log(&format!("Downloading {} from Modrinth...", title));
-    let bytes = net.get(url)?.ok_or("Modpack archive was not found.")?;
+    let bytes = net.get_with_progress(url, &|done, total| {
+        if total > 0 { log(&format!("Downloading modpack archive: {}%", (done.saturating_mul(100) / total).min(100))); }
+        else { log(&format!("Downloading modpack archive: {} received", done)); }
+    })?.ok_or("Modpack archive was not found.")?;
     if let Some(expected) = file["hashes"]["sha512"].as_str() {
         if !sha512_hex(&bytes).eq_ignore_ascii_case(expected) { return Err("Modpack archive SHA-512 verification failed.".into()); }
     } else if let Some(expected) = file["hashes"]["sha1"].as_str() {
@@ -194,7 +197,10 @@ pub fn install(net: &Net, cfg: &Config, mc_dir: &Path, slug: &str, title: &str, 
         }
         let urls = item["downloads"].as_array().ok_or("Modpack file is missing download URLs.")?;
         let download_url = urls.first().and_then(Value::as_str).ok_or("Modpack file has no download URL.")?;
-        let data = net.get(download_url)?.ok_or("A modpack file download was not found.")?;
+        let data = net.get_with_progress(download_url, &|done, total| {
+            if total > 0 { log(&format!("Downloading {}: {}%", relative.display(), (done.saturating_mul(100) / total).min(100))); }
+            else { log(&format!("Downloading {}: {} received", relative.display(), done)); }
+        })?.ok_or("A modpack file download was not found.")?;
         let verified = expected512.map(|h| sha512_hex(&data).eq_ignore_ascii_case(h)).unwrap_or(false)
             || expected1.map(|h| sha1_hex(&data).eq_ignore_ascii_case(h)).unwrap_or(false);
         if !verified { return Err(format!("Checksum verification failed for {}.", relative.display())); }
