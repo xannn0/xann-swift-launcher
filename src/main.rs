@@ -548,6 +548,9 @@ impl App {
         if exited {
             self.game_process = None;
             self.ctx.request_repaint();
+        } else if self.game_process.is_some() {
+            // Keep checking the child even when the launcher is otherwise idle.
+            self.ctx.request_repaint_after(std::time::Duration::from_millis(500));
         }
     }
 
