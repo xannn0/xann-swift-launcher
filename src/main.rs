@@ -37,6 +37,8 @@ enum Msg {
     ModIcon { slug: String, bytes: Option<Vec<u8>> },
     ResourceHits { reset: bool, game: String, result: Res<(Vec<resource_packs::ResourcePack>, u32)> },
     ResourceDone { result: Res<Option<resource_packs::InstalledPack>> },
+    ModpackHits { reset: bool, game: String, result: Res<(Vec<modpacks::ModpackHit>, u32)> },
+    ModpackDone { result: Res<modpacks::InstalledModpack> },
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -54,7 +56,7 @@ enum Page {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum DownloadTab { Mods, ResourcePacks }
+enum DownloadTab { Mods, ResourcePacks, Modpacks }
 
 enum Versions {
     Loading,
@@ -129,6 +131,14 @@ struct App {
     resource_error: Option<String>,
     resource_busy: Option<String>,
     resource_installed: Vec<resource_packs::InstalledPack>,
+    modpack_query: String,
+    modpack_hits: Vec<modpacks::ModpackHit>,
+    modpack_total: u32,
+    modpack_game: String,
+    modpack_loading: bool,
+    modpack_error: Option<String>,
+    modpack_busy: Option<String>,
+    modpack_installed: Vec<modpacks::InstalledModpack>,
     // updates
     settings: Settings,
     upd: Upd,
@@ -202,6 +212,14 @@ impl App {
             resource_error: None,
             resource_busy: None,
             resource_installed: Vec::new(),
+            modpack_query: String::new(),
+            modpack_hits: Vec::new(),
+            modpack_total: 0,
+            modpack_game: String::new(),
+            modpack_loading: false,
+            modpack_error: None,
+            modpack_busy: None,
+            modpack_installed: Vec::new(),
             can_update: update::self_exe().and_then(|p| update::check_writable(&p)),
             upd: Upd::Idle,
             latest: None,
@@ -215,6 +233,7 @@ impl App {
         };
         app.extras = mods::list_extras(&game_dir(&app.mc_dir));
         app.resource_installed = resource_packs::list_installed(&game_dir(&app.mc_dir));
+        app.modpack_installed = modpacks::list_installed(&app.mc_dir);
         app.load_versions();
         if app.settings.check_on_startup {
             app.start_check();
@@ -505,6 +524,18 @@ impl App {
                     self.resource_busy = None;
                     if let Err(e) = result { self.resource_error = Some(e); }
                     self.resource_installed = resource_packs::list_installed(&game_dir(&self.mc_dir));
+                }
+                Msg::ModpackHits { reset, game, result } => {
+                    self.modpack_loading = false;
+                    match result {
+                        Ok((hits, total)) => { if reset { self.modpack_hits.clear(); } self.modpack_hits.extend(hits); self.modpack_total = total; self.modpack_game = game; }
+                        Err(e) => { self.modpack_game = game; self.modpack_error = Some(e); }
+                    }
+                }
+                Msg::ModpackDone { result } => {
+                    self.modpack_busy = None;
+                    match result { Ok(_) => self.modpack_error = None, Err(e) => self.modpack_error = Some(e) }
+                    self.modpack_installed = modpacks::list_installed(&self.mc_dir);
                 }
                 Msg::ModIcon { slug, bytes } => {
                     self.mod_icon_loading.remove(&slug);
@@ -1116,9 +1147,11 @@ impl App {
         ui.horizontal(|ui| {
             if ui.selectable_label(self.download_tab == DownloadTab::Mods, "Mods").clicked() { self.download_tab = DownloadTab::Mods; }
             if ui.selectable_label(self.download_tab == DownloadTab::ResourcePacks, "Resource Packs").clicked() { self.download_tab = DownloadTab::ResourcePacks; }
+            if ui.selectable_label(self.download_tab == DownloadTab::Modpacks, "Modpacks").clicked() { self.download_tab = DownloadTab::Modpacks; }
         });
         ui.separator();
         if self.download_tab == DownloadTab::ResourcePacks { self.resource_packs_page(ui); return; }
+        if self.download_tab == DownloadTab::Modpacks { self.modpacks_page(ui); return; }
         self.ensure_mod_icons();
         let game = self.target_game();
         ui.label(RichText::new("Downloads").size(22.0).color(TEXT));
@@ -1223,6 +1256,85 @@ impl App {
         if let Some(slug) = remove {
             self.start_mod_remove(slug);
         }
+    }
+
+    fn start_modpack_search(&mut self, reset: bool) {
+        let game = self.target_game();
+        if game.is_empty() || self.modpack_loading { return; }
+        self.modpack_loading = true;
+        self.modpack_error = None;
+        let query = self.modpack_query.clone();
+        let offset = if reset { 0 } else { self.modpack_hits.len() as u32 };
+        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+        thread::spawn(move || {
+            let result = modpacks::search(&Net::new(), &Config::from_env(), &query, &game, offset);
+            let _ = tx.send(Msg::ModpackHits { reset, game, result });
+            ctx.request_repaint();
+        });
+    }
+
+    fn start_modpack_install(&mut self, slug: String, title: String) {
+        if self.modpack_busy.is_some() { return; }
+        self.modpack_busy = Some(slug.clone());
+        self.modpack_error = None;
+        let mc_dir = self.mc_dir.clone();
+        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+        thread::spawn(move || {
+            let result = modpacks::install(&Net::new(), &Config::from_env(), &mc_dir, &slug, &title, &|_| {});
+            let _ = tx.send(Msg::ModpackDone { result });
+            ctx.request_repaint();
+        });
+    }
+
+    fn modpacks_page(&mut self, ui: &mut egui::Ui) {
+        let game = self.target_game();
+        ui.label(RichText::new("Modpacks").size(22.0).color(TEXT));
+        ui.label(RichText::new("Browse Modrinth modpacks. Each installation gets its own isolated instance.").color(MUTED).small());
+        if game.is_empty() {
+            ui.label(RichText::new("Waiting for the Minecraft version list...").color(MUTED));
+            return;
+        }
+        ui.label(RichText::new(format!("Searching packs compatible with Minecraft {}", game)).color(MUTED).small());
+        let mut search = false;
+        ui.horizontal(|ui| {
+            let width = (ui.available_width() - 90.0).max(120.0);
+            let response = ui.add(egui::TextEdit::singleline(&mut self.modpack_query).hint_text("Search Modrinth modpacks...").desired_width(width));
+            if (response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) || ui.add_enabled(!self.modpack_loading, egui::Button::new("Search")).clicked() { search = true; }
+        });
+        if search { self.modpack_hits.clear(); self.modpack_game.clear(); self.start_modpack_search(true); }
+        if self.modpack_game != game && !self.modpack_loading { self.start_modpack_search(true); }
+        if let Some(error) = &self.modpack_error { ui.label(RichText::new(error).color(BAD).small()); }
+        if !self.modpack_installed.is_empty() {
+            card(ui, Some("Installed modpacks"), |ui| {
+                for pack in &self.modpack_installed {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(&pack.title).color(TEXT));
+                        ui.label(RichText::new(format!("{} · {} · {}", pack.minecraft_version, pack.loader, pack.loader_version)).color(MUTED).small());
+                    });
+                }
+            });
+        }
+        let mut install = None;
+        for pack in &self.modpack_hits {
+            card(ui, None, |ui| {
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new(&pack.title).size(15.0).color(TEXT));
+                        ui.label(RichText::new(format!("by {} · {} downloads", pack.author, human_count(pack.downloads))).color(MUTED).small());
+                        ui.label(RichText::new(pack.description.chars().take(140).collect::<String>()).color(MUTED).small());
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if self.modpack_busy.as_deref() == Some(pack.slug.as_str()) { ui.spinner(); }
+                        else if self.modpack_installed.iter().any(|p| p.slug == pack.slug) { ui.label(RichText::new("Installed").color(ACCENT).small()); }
+                        else if ui.add_enabled(self.modpack_busy.is_none(), egui::Button::new("Install").fill(ACCENT).corner_radius(8)).clicked() { install = Some((pack.slug.clone(), pack.title.clone())); }
+                    });
+                });
+            });
+        }
+        if self.modpack_loading { ui.horizontal(|ui| { ui.spinner(); ui.label("Loading modpacks..."); }); }
+        else if self.modpack_hits.is_empty() && self.modpack_error.is_none() { ui.label(RichText::new("No modpacks found yet.").color(MUTED)); }
+        else if (self.modpack_hits.len() as u32) < self.modpack_total && ui.button("Show more").clicked() { self.start_modpack_search(false); }
+        if let Some((slug, title)) = install { self.start_modpack_install(slug, title); }
     }
 
     fn start_resource_search(&mut self, reset: bool) {
