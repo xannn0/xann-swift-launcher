@@ -1723,6 +1723,8 @@ impl App {
         if !self.profiles_open { return; }
         let mut open = self.profiles_open;
         let mut save_offline = false;
+        let mut start_login = false;
+        let mut sign_out = false;
         egui::Window::new("Account")
             .open(&mut open)
             .collapsible(false)
@@ -1730,16 +1732,31 @@ impl App {
             .default_width(360.0)
             .show(ctx, |ui| {
                 ui.label(RichText::new("Choose how you sign in.").color(MUTED));
-                ui.label(RichText::new("Only offline profiles are available right now. Online sign-in will be enabled after the OAuth apps are registered.").color(MUTED).small());
                 ui.add_space(8.0);
-                ui.add_enabled(false, egui::Button::new("Continue with Microsoft").fill(ACCENT));
-                ui.label(RichText::new("Microsoft sign-in needs Swift Launcher’s registered application ID before it can be enabled.").color(WARN).small());
+                if let Some(account) = &self.microsoft_account {
+                    ui.label(RichText::new(format!("Signed in as {}", account.username)).strong().color(TEXT));
+                    if ui.button("Sign out of Microsoft").clicked() { sign_out = true; }
+                } else {
+                    ui.label(RichText::new("Sign in with Microsoft to play online with your Minecraft Java account.").color(MUTED).small());
+                    if ui.add_enabled(!self.auth_busy, egui::Button::new("Continue with Microsoft").fill(ACCENT)).clicked() {
+                        start_login = true;
+                    }
+                    if self.auth_busy {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label(RichText::new("Waiting for Microsoft sign-in in your browser...").color(MUTED).small());
+                        });
+                    }
+                }
+                if let Some(error) = &self.auth_error {
+                    ui.label(RichText::new(error).color(BAD).small());
+                }
                 ui.add_space(8.0);
                 ui.add_enabled(false, egui::Button::new("Sign in with Ely.by"));
-                ui.label(RichText::new("Ely.by sign-in also needs its own OAuth application registration.").color(MUTED).small());
+                ui.label(RichText::new("Ely.by sign-in is not available yet.").color(MUTED).small());
                 ui.separator();
                 ui.label(RichText::new("Offline profile").strong().color(TEXT));
-                ui.label(RichText::new("Use a local player name without Microsoft or Ely.by authentication.").color(MUTED).small());
+                ui.label(RichText::new("Use a local player name for offline play.").color(MUTED).small());
                 ui.text_edit_singleline(&mut self.offline_username);
                 if ui.button("Save offline profile").clicked() { save_offline = true; }
             });
@@ -1749,6 +1766,11 @@ impl App {
             self.notice = Some(Notice { good: true, text: format!("Offline profile saved as {}.", self.offline_username) });
             self.profiles_open = false;
         }
+        if sign_out {
+            self.microsoft_account = None;
+            self.auth_error = None;
+        }
+        if start_login { self.start_microsoft_login(); }
     }
 
 }

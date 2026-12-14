@@ -150,6 +150,7 @@ fn parse_callback_target(target: &str, expected_state: &str) -> Result<String, S
     let mut code: Option<String> = None;
     let mut state: Option<String> = None;
     let mut oauth_error: Option<String> = None;
+    let mut oauth_error_description: Option<String> = None;
     for pair in query.split('&') {
         let Some((key, value)) = pair.split_once('=') else { continue };
         let key = decode_query_component(key)?;
@@ -170,6 +171,11 @@ fn parse_callback_target(target: &str, expected_state: &str) -> Result<String, S
                     return Err("Duplicate OAuth error in callback.".into());
                 }
             }
+            "error_description" => {
+                if oauth_error_description.replace(value).is_some() {
+                    return Err("Duplicate OAuth error description in callback.".into());
+                }
+            }
             _ => {}
         }
     }
@@ -178,7 +184,12 @@ fn parse_callback_target(target: &str, expected_state: &str) -> Result<String, S
         return Err("Microsoft sign-in state did not match.".into());
     }
     if let Some(error) = oauth_error {
-        return Err(format!("Microsoft sign-in was not completed ({})", error));
+        let detail = oauth_error_description.unwrap_or_default();
+        let detail: String = detail.chars().take(240).collect();
+        if detail.is_empty() {
+            return Err(format!("Microsoft sign-in was not completed ({})", error));
+        }
+        return Err(format!("Microsoft sign-in was not completed ({}): {}", error, detail));
     }
     code.filter(|value| !value.is_empty())
         .ok_or_else(|| "Microsoft callback did not include an authorization code.".into())

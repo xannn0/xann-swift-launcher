@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.8.0
+
+- Restored Claude's purple animated launcher interface, including the sidebar, profile cards, and Explore Content experience.
+- Added Microsoft browser sign-in with authenticated Minecraft Java launching.
+- Kept the Installed Mods panel collapsed by default so it does not cover mod search results.
+- Added a per-user Windows installer and release checksums.
+
 ## 1.7.0
 
 - Rebuilt the home screen and sidebar: artwork, current profile, profile cards and Explore Content.
