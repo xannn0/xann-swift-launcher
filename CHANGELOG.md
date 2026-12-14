@@ -1,10 +1,47 @@
 # Changelog
 
+## 1.8.0
+
+- Restored Claude's purple animated launcher interface, including the sidebar, profile cards, and Explore Content experience.
+- Added Microsoft browser sign-in with authenticated Minecraft Java launching.
+- Kept the Installed Mods panel collapsed by default so it does not cover mod search results.
+- Added a per-user Windows installer and release checksums.
+
 ## 1.7.0
 
-- Added a Windows installer with Start Menu and optional desktop shortcuts.
-- Installs per-user under Local AppData, so the built-in updater can replace the launcher without administrator access.
-- Release assets include the installer, standalone executables, and SHA-256 checksums for verified in-app updates.
+- Rebuilt the home screen and sidebar: artwork, current profile, profile cards and Explore Content.
+- Added a Profiles page. Each installed Minecraft version and modpack keeps its own worlds, and you can switch between them.
+- Simple animations: smooth hover and press effects, a sliding sidebar and tab highlight, and pages and results that fade in.
+
+## 1.6.0
+
+- Reworked the desktop interface with Swift purple branding, a dedicated left navigation rail, account access in the top-right, and a larger Play/Stop action.
+- Added profile overview cards with Explore and Settings shortcuts, plus an Explore entry beneath the main Play action.
+- Brought the existing Modrinth content browser onto the home screen after installation while preserving the dedicated Explore page and existing download/install flows.
+- Retained the initial setup controls for users who have not installed the Swift profile yet.
+
+## 1.5.0
+
+- Added a Profiles window for managing the local offline player profile and saving the player name.
+- Added real download progress based on bytes received instead of an animated placeholder for mods and dependencies.
+- Added download activity and progress reporting for resource packs and modpacks.
+- Streamed downloads in bounded chunks, enforced download-size limits, checked declared content lengths, and retained checksum verification before installing files.
+- Microsoft and Ely.by sign-in remain unavailable; the Profiles window clearly explains that online authentication requires registered OAuth applications.
+
+## 1.4.1
+
+- Fixed buttons being cut off on the Downloads page in smaller windows.
+- Fixed resource pack and modpack installs, which were requesting the wrong Modrinth address.
+- Added icons for resource packs, modpacks and installed items.
+- Added a progress bar for modpack file downloads.
+- Refreshed the launcher interface with a darker emerald visual theme, clearer panels, improved spacing, and animated pixel-terrain effects on the home screen.
+- Renamed the Mods navigation area to Downloads and added separate Mods, Resource Packs, and Modpacks sections.
+- Added Modrinth resource-pack search, compatible-version filtering, installation, and removal.
+- Added Modrinth modpack search and .mrpack installation with support for Fabric, Quilt, Forge, and NeoForge, plus isolated modpack instances.
+- Added Play/Stop controls, with a warning before force-stopping Minecraft. The home animation pauses while the game runs.
+- Fixed the memory setting, which was not being passed to Minecraft.
+- Your player name and memory choice are now remembered.
+- Modpacks can be removed, with a confirmation because their worlds are deleted too.
 
 ## 1.3.0
 

@@ -5,15 +5,15 @@
 //! 3. Downloads a lean set of performance mods from Modrinth into a separate "swift"
 //!    game folder, verifying each file's SHA-512 before it is kept.
 //! 4. Writes FPS-friendly video settings (first install only).
-//! 5. Adds a "Swift" profile with tuned Java arguments.
-//! 6. Can launch the installed profile directly with a verified Microsoft account,
-//!    or use an offline username for local testing.
+//! 5. Adds a "Swift" profile with tuned Java arguments to the official launcher.
 //!
-//! Microsoft sign-in runs in the system browser; the Minecraft access token is kept
-//! in memory for the current Swift Launcher session only.
+//! You then pick "Swift" in the normal Minecraft Launcher and press Play, signing in with
+//! your own Microsoft account. Nothing runs in the background while you play.
 
 pub mod auth;
 pub mod mods;
+pub mod modpacks;
+pub mod resource_packs;
 pub mod settings;
 pub mod update;
 
@@ -238,6 +238,11 @@ fn java_args(ram: u32) -> String {
     )
 }
 
+/// Puts Swift's memory and GC flags ahead of the profile's own JVM arguments and main class.
+pub(crate) fn add_java_args(args: &mut Vec<String>, ram: u32) {
+    args.splice(0..0, java_args(ram).split_whitespace().map(String::from));
+}
+
 fn write_json_atomic(path: &Path, data: &Value) -> Res<()> {
     let tmp = PathBuf::from(format!("{}.tmp", path.display()));
     let text = serde_json::to_string_pretty(data).map_err(|e| e.to_string())?;
@@ -264,17 +269,36 @@ impl Net {
 
     /// GET with up to 3 attempts. Returns Ok(None) on HTTP 404.
     fn get(&self, url: &str) -> Res<Option<Vec<u8>>> {
+        self.get_with_progress(url, &|_, _| {})
+    }
+
+    /// Streams a bounded download and reports actual received bytes. A total of zero means
+    /// the server did not provide a trustworthy Content-Length header.
+    pub fn get_with_progress(&self, url: &str, progress: &dyn Fn(u64, u64)) -> Res<Option<Vec<u8>>> {
         let mut last = String::new();
         for _ in 0..3 {
             match self.agent.get(url).call() {
                 Ok(resp) => {
-                    let mut buf = Vec::new();
-                    resp.into_reader()
-                        .take(MAX_MOD_BYTES + 1)
-                        .read_to_end(&mut buf)
-                        .map_err(|e| format!("Download from {} was interrupted: {}", url, e))?;
-                    if buf.len() as u64 > MAX_MOD_BYTES {
+                    let total = resp.header("Content-Length").and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+                    if total > MAX_MOD_BYTES {
                         return Err(format!("{} is unexpectedly large; refusing it.", url));
+                    }
+                    let mut reader = resp.into_reader();
+                    let mut buf = Vec::with_capacity(total.min(MAX_MOD_BYTES) as usize);
+                    let mut chunk = [0u8; 16 * 1024];
+                    loop {
+                        let n = reader.read(&mut chunk)
+                            .map_err(|e| format!("Download from {} was interrupted: {}", url, e))?;
+                        if n == 0 { break; }
+                        buf.extend_from_slice(&chunk[..n]);
+                        let done = buf.len() as u64;
+                        if done > MAX_MOD_BYTES {
+                            return Err(format!("{} is unexpectedly large; refusing it.", url));
+                        }
+                        progress(done, total);
+                    }
+                    if total > 0 && buf.len() as u64 != total {
+                        return Err(format!("Download from {} was incomplete (received {} of {} bytes).", url, buf.len(), total));
                     }
                     return Ok(Some(buf));
                 }
@@ -559,7 +583,7 @@ fn safe_jar_name(name: &str) -> Res<String> {
 }
 
 /// Downloads a file, verifies its SHA-512, and stores it. Returns (name, freshly_downloaded).
-fn download_verified(net: &Net, file: &Value, dir: &Path) -> Res<(String, bool)> {
+fn download_verified(net: &Net, file: &Value, dir: &Path, log: &dyn Fn(&str)) -> Res<(String, bool)> {
     let name = safe_jar_name(file["filename"].as_str().unwrap_or(""))?;
     let expected = file["hashes"]["sha512"]
         .as_str()
@@ -570,7 +594,10 @@ fn download_verified(net: &Net, file: &Value, dir: &Path) -> Res<(String, bool)>
         return Ok((name, false));
     }
     let url = file["url"].as_str().ok_or_else(|| format!("No download URL for {}", name))?;
-    let data = net.get(url)?.ok_or_else(|| format!("{} was not found on the server.", name))?;
+    let data = net.get_with_progress(url, &|done, total| {
+        if total > 0 { log(&format!("Downloading {}: {}%", name, (done.saturating_mul(100) / total).min(100))); }
+        else { log(&format!("Downloading {}: {} received", name, done)); }
+    })?.ok_or_else(|| format!("{} was not found on the server.", name))?;
     if sha512_hex(&data) != expected {
         return Err(format!("Checksum mismatch for {} - download was corrupted or tampered with.", name));
     }
@@ -617,7 +644,7 @@ fn install_mods(net: &Net, cfg: &Config, game_dir: &Path, game: &str, slugs: &[S
     progress(0.15);
     let mut installed = Vec::new();
     for (i, v) in chosen.iter().enumerate() {
-        let (name, fresh) = download_verified(net, primary_file(v)?, &mods_dir)?;
+        let (name, fresh) = download_verified(net, primary_file(v)?, &mods_dir, log)?;
         log(&format!("  {} {}", if fresh { "+ downloaded" } else { "= up to date" }, name));
         installed.push(name);
         progress(0.15 + 0.7 * (i + 1) as f32 / chosen.len().max(1) as f32);
@@ -696,8 +723,11 @@ pub fn install(net: &Net, cfg: &Config, opt: &Options, log: &dyn Fn(&str), progr
     let ram = opt.ram.unwrap_or_else(|| recommended_ram_gb(total_ram_gb())).clamp(2, 8);
     let mut slugs: Vec<String> = opt.mods.iter().filter(|m| m.as_str() != CORE_MOD).cloned().collect();
     slugs.insert(0, CORE_MOD.to_string());
-    let game_dir = mc_dir.join(GAME_DIR_NAME);
+    let previous = game_dir(mc_dir);
+    let folder = folder_for_version(mc_dir, &game);
+    let game_dir = mc_dir.join(&folder);
     fs::create_dir_all(&game_dir).map_err(|e| e.to_string())?;
+    seed_profile(&previous, &game_dir);
 
     log(&format!("Installing Swift for Minecraft {}", game));
     progress(0.05);
@@ -708,6 +738,7 @@ pub fn install(net: &Net, cfg: &Config, opt: &Options, log: &dyn Fn(&str), progr
     progress(0.92);
     write_fps_options(&game_dir, log)?;
     add_launcher_profile(mc_dir, &version_id, &game_dir, ram, java_major, log)?;
+    select_swift_profile(mc_dir, &folder)?;
     progress(1.0);
     log("");
     log("Done! Minecraft, Fabric, mods, and the required Java runtime are installed. You can launch from Swift Launcher.");
@@ -723,7 +754,11 @@ pub struct Status {
 }
 
 pub fn installed_status(mc_dir: &Path) -> Option<Status> {
-    let root = game_dir(mc_dir);
+    status_in(&game_dir(mc_dir))
+}
+
+/// The status of one Swift profile folder.
+pub fn status_in(root: &Path) -> Option<Status> {
     let v: Value = serde_json::from_slice(&fs::read(root.join(MANIFEST_NAME)).ok()?).ok()?;
     let profile: Value = serde_json::from_slice(&fs::read(root.join("swift_profile.json")).ok()?).ok()?;
     Some(Status {
@@ -735,7 +770,7 @@ pub fn installed_status(mc_dir: &Path) -> Option<Status> {
 }
 
 /// Launch the installed Fabric profile using a local offline player identity.
-pub fn launch_offline(mc_dir: &Path, username: &str) -> Res<()> {
+pub fn launch_offline(mc_dir: &Path, username: &str, ram: u32) -> Res<std::process::Child> {
     use mc_launcher_core::prelude::{Account, LaunchOptions, Launcher};
 
     let valid = (3..=16).contains(&username.len())
@@ -750,7 +785,7 @@ pub fn launch_offline(mc_dir: &Path, username: &str) -> Res<()> {
     let runtime_root = mc_dir.join("runtime").join(format!("temurin-{}", status.java_major_version));
     let java = find_javaw_executable(&runtime_root)
         .ok_or("The required Eclipse Temurin Java runtime is missing. Reinstall this Minecraft version from Swift Launcher.")?;
-    let command = launcher.build_launch_command_from_version(
+    let mut command = launcher.build_launch_command_from_version(
         &version,
         LaunchOptions {
             account: Account::offline(username),
@@ -759,6 +794,7 @@ pub fn launch_offline(mc_dir: &Path, username: &str) -> Res<()> {
             ..Default::default()
         },
     ).map_err(|e| format!("Could not prepare Minecraft launch: {}", e))?;
+    add_java_args(&mut command.args, ram.clamp(2, 8));
     // Keep the Java process hidden on Windows, but capture its output so launch failures
     // can be diagnosed without flashing an empty java.exe console over the launcher.
     let log_dir = game_dir(mc_dir).join("logs");
@@ -781,12 +817,11 @@ pub fn launch_offline(mc_dir: &Path, username: &str) -> Res<()> {
         child.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
     child.spawn()
-        .map_err(|e| format!("Could not start Java/Minecraft: {}. See {} for details.", e, launch_log.display()))?;
-    Ok(())
+        .map_err(|e| format!("Could not start Java/Minecraft: {}. See {} for details.", e, launch_log.display()))
 }
 
-/// Launches the installed profile with a Microsoft-authenticated Minecraft account.
-pub fn launch_microsoft(mc_dir: &Path, username: &str, uuid: &str, access_token: &str) -> Res<()> {
+/// Launch the Swift profile with a verified Microsoft Minecraft Java account.
+pub fn launch_microsoft(mc_dir: &Path, username: &str, uuid: &str, access_token: &str, ram: u32) -> Res<std::process::Child> {
     use mc_launcher_core::prelude::{Account, LaunchOptions, Launcher};
 
     if username.trim().is_empty() || uuid.trim().is_empty() || access_token.trim().is_empty() {
@@ -799,20 +834,18 @@ pub fn launch_microsoft(mc_dir: &Path, username: &str, uuid: &str, access_token:
     let runtime_root = mc_dir.join("runtime").join(format!("temurin-{}", status.java_major_version));
     let java = find_javaw_executable(&runtime_root)
         .ok_or("The required Eclipse Temurin Java runtime is missing. Reinstall this Minecraft version from Swift Launcher.")?;
-    let account = Account::Microsoft {
-        username: username.to_string(),
-        uuid: uuid.to_string(),
-        access_token: access_token.to_string(),
-    };
-    let command = launcher.build_launch_command_from_version(
+    let mut command = launcher.build_launch_command_from_version(
         &version,
         LaunchOptions {
-            account,
+            account: Account::Microsoft { username: username.to_string(), uuid: uuid.to_string(), access_token: access_token.to_string() },
             java_executable: Some(java),
             game_directory: Some(game_dir(mc_dir)),
             ..Default::default()
         },
     ).map_err(|e| format!("Could not prepare Minecraft launch: {}", e))?;
+    add_java_args(&mut command.args, ram.clamp(2, 8));
+    // Keep the Java process hidden on Windows, but capture its output so launch failures
+    // can be diagnosed without flashing an empty java.exe console over the launcher.
     let log_dir = game_dir(mc_dir).join("logs");
     fs::create_dir_all(&log_dir)
         .map_err(|e| format!("Could not create Minecraft log folder: {}", e))?;
@@ -833,12 +866,73 @@ pub fn launch_microsoft(mc_dir: &Path, username: &str, uuid: &str, access_token:
         child.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
     child.spawn()
-        .map_err(|e| format!("Could not start Java/Minecraft: {}. See {} for details.", e, launch_log.display()))?;
-    Ok(())
+        .map_err(|e| format!("Could not start Java/Minecraft: {}. See {} for details.", e, launch_log.display()))
 }
 
+/// The folder of the Swift profile that is currently selected.
 pub fn game_dir(mc_dir: &Path) -> PathBuf {
-    mc_dir.join(GAME_DIR_NAME)
+    let name = fs::read_to_string(mc_dir.join(ACTIVE_PROFILE_FILE)).unwrap_or_default();
+    let name = name.trim();
+    if is_profile_folder(name) && mc_dir.join(name).is_dir() {
+        mc_dir.join(name)
+    } else {
+        mc_dir.join(GAME_DIR_NAME)
+    }
+}
+
+const ACTIVE_PROFILE_FILE: &str = "swift_active_profile.txt";
+
+fn is_profile_folder(name: &str) -> bool {
+    name == GAME_DIR_NAME
+        || name.strip_prefix(GAME_DIR_NAME).and_then(|r| r.strip_prefix('-')).map(valid_game_version).unwrap_or(false)
+}
+
+/// Every installed Swift profile as (folder name, status), sorted by folder name.
+pub fn swift_profiles(mc_dir: &Path) -> Vec<(String, Status)> {
+    let mut found: Vec<(String, Status)> = fs::read_dir(mc_dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_str()?.to_string();
+            if !is_profile_folder(&name) {
+                return None;
+            }
+            status_in(&e.path()).map(|s| (name, s))
+        })
+        .collect();
+    found.sort_by(|a, b| a.0.cmp(&b.0));
+    found
+}
+
+pub fn select_swift_profile(mc_dir: &Path, name: &str) -> Res<()> {
+    if !is_profile_folder(name) {
+        return Err(format!("\"{}\" is not a Swift profile.", name));
+    }
+    fs::write(mc_dir.join(ACTIVE_PROFILE_FILE), name).map_err(|e| format!("Could not switch profile: {}", e))
+}
+
+/// Where an install of `game` goes: its existing profile, else the original folder if free,
+/// else a new folder. This keeps every installed version and its worlds separate.
+fn folder_for_version(mc_dir: &Path, game: &str) -> String {
+    if let Some((name, _)) = swift_profiles(mc_dir).into_iter().find(|(_, s)| s.game_version == game) {
+        return name;
+    }
+    let own = format!("{}-{}", GAME_DIR_NAME, game);
+    if mc_dir.join(&own).is_dir() || status_in(&mc_dir.join(GAME_DIR_NAME)).is_some() {
+        own
+    } else {
+        GAME_DIR_NAME.to_string()
+    }
+}
+
+/// Carries the player's settings, server list and added mods into a brand new profile.
+fn seed_profile(from: &Path, to: &Path) {
+    for file in ["options.txt", "servers.dat", mods::EXTRA_MANIFEST] {
+        if from != to && from.join(file).is_file() && !to.join(file).exists() {
+            let _ = fs::copy(from.join(file), to.join(file));
+        }
+    }
 }
 
 /// Removes the Swift profile and the mods Swift installed. Worlds, screenshots, settings and
@@ -868,6 +962,10 @@ pub fn uninstall(mc_dir: &Path, log: &dyn Fn(&str)) -> Res<()> {
             }
         }
         let _ = fs::remove_file(game_dir(mc_dir).join(MANIFEST_NAME));
+    }
+    // Switch to another installed profile, if there is one.
+    if let Some((name, _)) = swift_profiles(mc_dir).first() {
+        select_swift_profile(mc_dir, name)?;
     }
     log("Done. Your worlds and settings in the swift folder were kept.");
     Ok(())
@@ -922,5 +1020,50 @@ mod tests {
         assert_eq!(recommended_ram_gb(32.0), 4);
         assert_eq!(recommended_ram_gb(8.0), 3);
         assert_eq!(recommended_ram_gb(4.0), 2);
+    }
+}
+
+#[cfg(test)]
+mod memory_tests {
+    use super::*;
+
+    #[test]
+    fn memory_flags_go_before_existing_arguments() {
+        let mut args = vec![String::from("-cp"), String::from("game.jar")];
+        add_java_args(&mut args, 6);
+        assert_eq!(args[0], "-Xmx6G");
+        assert_eq!(args[1], "-Xms6G");
+        assert_eq!(&args[args.len() - 2..], ["-cp", "game.jar"]);
+    }
+}
+
+#[cfg(test)]
+mod profile_tests {
+    use super::*;
+
+    fn fake_install(dir: &Path, game: &str) {
+        fs::create_dir_all(dir).unwrap();
+        fs::write(dir.join(MANIFEST_NAME), json!({"game_version": game, "files": []}).to_string()).unwrap();
+        fs::write(dir.join("swift_profile.json"), json!({"version_id": "v", "java_major_version": 21}).to_string()).unwrap();
+    }
+
+    #[test]
+    fn versions_get_their_own_folders_and_can_be_switched() {
+        let mc = std::env::temp_dir().join(format!("swift-profiles-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&mc);
+        // The first version uses the original folder, so existing players keep their worlds.
+        assert_eq!(folder_for_version(&mc, "1.21.1"), "swift");
+        fake_install(&mc.join("swift"), "1.21.1");
+        assert_eq!(folder_for_version(&mc, "1.20.1"), "swift-1.20.1");
+        fake_install(&mc.join("swift-1.20.1"), "1.20.1");
+        assert_eq!(folder_for_version(&mc, "1.21.1"), "swift");
+        assert_eq!(swift_profiles(&mc).len(), 2);
+
+        select_swift_profile(&mc, "swift-1.20.1").unwrap();
+        assert_eq!(installed_status(&mc).unwrap().game_version, "1.20.1");
+        select_swift_profile(&mc, "swift").unwrap();
+        assert_eq!(installed_status(&mc).unwrap().game_version, "1.21.1");
+        assert!(select_swift_profile(&mc, "../elsewhere").is_err());
+        fs::remove_dir_all(mc).ok();
     }
 }

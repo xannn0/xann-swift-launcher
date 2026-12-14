@@ -12,11 +12,17 @@ pub struct Settings {
     pub check_on_startup: bool,
     /// Interface zoom, 0.8 - 1.4 (handy on small or high-DPI laptop screens).
     pub ui_scale: f32,
+    /// Offline player name from the last session.
+    pub player_name: String,
+    /// Memory chosen by the user in GB; None means "use the recommended amount".
+    pub ram_gb: Option<u32>,
+    /// The selected modpack; None means the selected Swift profile.
+    pub active_pack: Option<String>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { check_on_startup: true, ui_scale: 1.0 }
+        Settings { check_on_startup: true, ui_scale: 1.0, player_name: "Player".into(), ram_gb: None, active_pack: None }
     }
 }
 
@@ -58,6 +64,11 @@ pub fn load_from(path: &Path) -> Settings {
         if let Some(f) = v["ui_scale"].as_f64() {
             s.ui_scale = (f as f32).clamp(0.8, 1.4);
         }
+        if let Some(n) = v["player_name"].as_str() {
+            s.player_name = n.chars().take(16).collect();
+        }
+        s.active_pack = v["active_pack"].as_str().map(String::from);
+        s.ram_gb = v["ram_gb"].as_u64().map(|r| r.clamp(2, 8) as u32);
     }
     s
 }
@@ -67,7 +78,7 @@ pub fn save_to(path: &Path, s: &Settings) -> Res<()> {
         fs::create_dir_all(dir).map_err(|e| format!("Could not create {}: {}", dir.display(), e))?;
     }
     let tmp = PathBuf::from(format!("{}.tmp", path.display()));
-    let text = serde_json::to_string_pretty(&json!({ "check_on_startup": s.check_on_startup, "ui_scale": s.ui_scale })).map_err(|e| e.to_string())?;
+    let text = serde_json::to_string_pretty(&json!({ "check_on_startup": s.check_on_startup, "ui_scale": s.ui_scale, "player_name": s.player_name, "ram_gb": s.ram_gb, "active_pack": s.active_pack })).map_err(|e| e.to_string())?;
     fs::write(&tmp, text).map_err(|e| format!("Could not save settings: {}", e))?;
     fs::rename(&tmp, path).map_err(|e| format!("Could not save settings: {}", e))
 }
@@ -96,9 +107,11 @@ mod tests {
     fn round_trip() {
         let d = temp("rt");
         let p = d.join("sub").join("settings.json");
-        save_to(&p, &Settings { check_on_startup: false, ui_scale: 0.9 }).unwrap();
+        save_to(&p, &Settings { check_on_startup: false, ui_scale: 0.9, player_name: "Alex".into(), ram_gb: Some(6), active_pack: Some("demo-1.21.1".into()) }).unwrap();
         let l = load_from(&p);
         assert!(!l.check_on_startup && (l.ui_scale - 0.9).abs() < 1e-6);
+        assert_eq!((l.player_name.as_str(), l.ram_gb), ("Alex", Some(6)));
+        assert_eq!(l.active_pack.as_deref(), Some("demo-1.21.1"));
         save_to(&p, &Settings::default()).unwrap();
         assert_eq!(load_from(&p), Settings::default());
         let _ = fs::remove_dir_all(&d);

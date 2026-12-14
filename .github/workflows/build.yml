@@ -13,10 +13,10 @@ on:
         type: boolean
         default: false
       release_tag:
-        description: "Release tag to create (example: v1.7.0)"
+        description: "Release tag to create (example: v1.8.0)"
         required: true
         type: string
-        default: "v1.7.0"
+        default: "v1.8.0"
 
 permissions:
   contents: read
@@ -115,7 +115,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ inputs.release_tag || github.ref_name }}
-          target_commitish: main
+          target_commitish: ${{ github.sha }}
           name: Swift Launcher ${{ inputs.release_tag || github.ref_name }}
           body_path: release-notes.md
           files: |

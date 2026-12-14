@@ -22,6 +22,15 @@ pub fn fetch_icon(net: &Net, url: &str) -> Res<Option<Vec<u8>>> {
     net.get(url)
 }
 
+/// Looks up the icon address of an installed project (installed lists only store the slug).
+pub fn project_icon_url(net: &Net, cfg: &Config, slug: &str) -> Res<String> {
+    if slug.is_empty() || !slug.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        return Err("Invalid Modrinth project identifier.".into());
+    }
+    let project = net.json(&format!("{}/v2/project/{}", cfg.modrinth_api, slug))?;
+    Ok(project["icon_url"].as_str().unwrap_or("").to_string())
+}
+
 /// A mod the user added from the browser, with every file it needed (dependencies included).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Extra {
@@ -120,7 +129,7 @@ fn save_extras(game_dir: &Path, list: &[Extra]) -> Res<()> {
 /// Files that must stay: Swift's own mods plus every other extra.
 fn kept_files(game_dir: &Path, except_slug: &str) -> HashSet<String> {
     let mut keep: HashSet<String> = list_extras(game_dir).into_iter().filter(|e| e.slug != except_slug).flat_map(|e| e.files).collect();
-    if let Some(s) = installed_status(game_dir.parent().unwrap_or(game_dir)) {
+    if let Some(s) = status_in(game_dir) {
         keep.extend(s.mod_files);
     }
     keep
@@ -153,7 +162,7 @@ pub fn install_extra(net: &Net, cfg: &Config, game_dir: &Path, game: &str, slug:
     for (index, v) in chosen.iter().enumerate() {
         let file = primary_file(v)?;
         log(&format!("Downloading mod/dependency {} of {}: {}...", index + 1, chosen.len(), file["filename"].as_str().unwrap_or("file")));
-        let (name, fresh) = download_verified(net, file, &mods_dir)?;
+        let (name, fresh) = download_verified(net, file, &mods_dir, log)?;
         log(&format!("  {} {}", if fresh { "+ downloaded" } else { "= already there" }, name));
         files.push(name);
     }
