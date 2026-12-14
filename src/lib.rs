@@ -658,7 +658,7 @@ pub fn install(net: &Net, cfg: &Config, opt: &Options, log: &dyn Fn(&str), progr
             supported_versions(net, cfg)?.into_iter().next().ok_or("Could not find a supported Minecraft version.")?
         }
     };
-    let ram = opt.ram.unwrap_or_else(|| recommended_ram_gb(total_ram_gb())).clamp(2, 8);
+    let ram = opt.ram.unwrap_or_else(performance::default_ram_gb).clamp(2, 8);
     let mut slugs: Vec<String> = opt.mods.iter().filter(|m| m.as_str() != CORE_MOD).cloned().collect();
     slugs.insert(0, CORE_MOD.to_string());
     let previous = game_dir(mc_dir);

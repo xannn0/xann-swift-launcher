@@ -103,7 +103,7 @@ fn run() -> Res<bool> {
         if !pick.is_empty() {
             opt.version = Some(pick);
         }
-        let rec = recommended_ram_gb(total_ram_gb());
+        let rec = performance::default_ram_gb();
         let r = prompt(&format!("RAM in GB, 2-8 [{}]: ", rec));
         if !r.is_empty() {
             match r.parse::<u32>() {

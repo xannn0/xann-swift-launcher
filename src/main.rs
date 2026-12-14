@@ -118,6 +118,7 @@ struct App {
     ram: u32,
     recommended_ram: u32,
     memory: Option<performance::MemoryInfo>,
+    hardware: performance::Hardware,
     mods: Vec<ModChoice>,
     busy: Option<Task>,
     game_process: Option<Child>,
@@ -181,9 +182,10 @@ impl App {
         cc.egui_ctx.set_zoom_factor(settings.ui_scale);
         let (tx, rx) = channel();
         let mc_dir = minecraft_dir();
-        let memory = performance::detect_memory();
-        let recommended_ram = memory.map(performance::recommended_ram_gb)
-            .unwrap_or_else(|| recommended_ram_gb(total_ram_gb()));
+        let hardware = performance::detect_hardware();
+        let memory = hardware.memory;
+        let recommended_ram = if settings.tier_tuning { hardware.recommended_ram_gb() }
+            else { memory.map(performance::recommended_ram_gb).unwrap_or_else(|| recommended_ram_gb(total_ram_gb())) };
 
         // What happened to the last update attempt?
         let args: Vec<String> = std::env::args().collect();
@@ -215,6 +217,7 @@ impl App {
             ram: settings.ram_gb.unwrap_or(recommended_ram),
             recommended_ram,
             memory,
+            hardware,
             mods: MODS.iter().map(|m| ModChoice { slug: m.0, label: m.1, about: m.2, on: true }).collect(),
             busy: None,
             game_process: None,
@@ -390,9 +393,10 @@ impl App {
 
     /// Refreshes live memory data. Automatic mode follows the current available RAM.
     fn refresh_performance(&mut self) {
-        self.memory = performance::detect_memory();
-        self.recommended_ram = self.memory.map(performance::recommended_ram_gb)
-            .unwrap_or_else(|| recommended_ram_gb(total_ram_gb()));
+        self.hardware = performance::detect_hardware();
+        self.memory = self.hardware.memory;
+        self.recommended_ram = if self.settings.tier_tuning { self.hardware.recommended_ram_gb() }
+            else { self.memory.map(performance::recommended_ram_gb).unwrap_or_else(|| recommended_ram_gb(total_ram_gb())) };
         if self.settings.ram_gb.is_none() {
             self.ram = self.recommended_ram;
         }
@@ -1607,12 +1611,24 @@ impl App {
         ui.add_space(8.0);
 
         let memory = self.memory;
-        let cpu_threads = performance::logical_cpu_threads();
+        let hardware = self.hardware.clone();
         let mut refresh = false;
         card(ui, Some("Hardware detection"), |ui| {
             egui::Grid::new("performance-hardware").num_columns(2).spacing([28.0, 8.0]).show(ui, |ui| {
-                ui.label(RichText::new("Processor threads").color(MUTED));
-                ui.label(RichText::new(cpu_threads.to_string()).strong().color(TEXT));
+                ui.label(RichText::new("Processor").color(MUTED));
+                ui.label(RichText::new(&hardware.cpu_name).strong().color(TEXT));
+                ui.end_row();
+
+                ui.label(RichText::new("Logical CPU threads").color(MUTED));
+                ui.label(RichText::new(hardware.logical_threads.to_string()).strong().color(TEXT));
+                ui.end_row();
+
+                ui.label(RichText::new("Graphics processor").color(MUTED));
+                ui.label(RichText::new(hardware.gpu_summary()).strong().color(TEXT));
+                ui.end_row();
+
+                ui.label(RichText::new("Hardware tier").color(MUTED));
+                ui.label(RichText::new(hardware.tier.label()).strong().color(ACCENT));
                 ui.end_row();
 
                 ui.label(RichText::new("Installed system RAM").color(MUTED));
@@ -1646,9 +1662,14 @@ impl App {
         let mut auto_changed = false;
         let mut ram_changed = false;
         let mut reset = false;
+        let mut tier_tuning = self.settings.tier_tuning;
+        let mut tier_changed = false;
         let mut jvm_preview = performance::jvm_arguments(self.ram).join("\n");
         let recommended = self.recommended_ram;
         card(ui, Some("Memory and JVM"), |ui| {
+            if ui.checkbox(&mut tier_tuning, "Use CPU/GPU hardware tier for recommendations").changed() {
+                tier_changed = true;
+            }
             if ui.checkbox(&mut auto, "Automatically recommend RAM using available memory").changed() {
                 auto_changed = true;
             }
@@ -1672,7 +1693,12 @@ impl App {
         });
 
         self.ram = ram_value.clamp(2, 8);
-        if reset || (auto_changed && auto) {
+        if tier_changed {
+            self.settings.tier_tuning = tier_tuning;
+            self.settings.ram_gb = None;
+            self.refresh_performance();
+            let _ = settings::save(&self.settings);
+        } else if reset || (auto_changed && auto) {
             self.settings.ram_gb = None;
             self.refresh_performance();
             let _ = settings::save(&self.settings);

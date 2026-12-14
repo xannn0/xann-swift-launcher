@@ -1,7 +1,6 @@
 //! Hardware-aware memory recommendations and conservative JVM arguments.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::fs;
-#[cfg(target_os = "macos")]
 use std::process::Command;
 
 const GIB: u64 = 1024 * 1024 * 1024;
@@ -11,15 +10,123 @@ pub struct MemoryInfo {
     pub total_bytes: u64,
     pub available_bytes: u64,
 }
-
 impl MemoryInfo {
-    pub fn total_gb(self) -> f64 {
-        self.total_bytes as f64 / GIB as f64
-    }
+    pub fn total_gb(self) -> f64 { self.total_bytes as f64 / GIB as f64 }
+    pub fn available_gb(self) -> f64 { self.available_bytes as f64 / GIB as f64 }
+}
 
-    pub fn available_gb(self) -> f64 {
-        self.available_bytes as f64 / GIB as f64
+/// Broad hardware classes used to keep automatic recommendations conservative.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HardwareTier { Low, Mid, High }
+impl HardwareTier {
+    pub fn label(self) -> &'static str {
+        match self { Self::Low => "Entry-level", Self::Mid => "Balanced", Self::High => "High-performance" }
     }
+}
+
+#[derive(Clone, Debug)]
+pub struct Hardware {
+    pub memory: Option<MemoryInfo>,
+    pub cpu_name: String,
+    pub logical_threads: usize,
+    pub gpus: Vec<String>,
+    pub tier: HardwareTier,
+}
+impl Hardware {
+    pub fn recommended_ram_gb(&self) -> u32 {
+        let base = self.memory.map(recommended_ram_gb)
+            .unwrap_or_else(|| baseline_ram_gb(8.0));
+        match self.tier {
+            HardwareTier::Low => base.min(2).max(2),
+            HardwareTier::Mid => base,
+            HardwareTier::High => base.min(6),
+        }
+    }
+    pub fn gpu_summary(&self) -> String {
+        if self.gpus.is_empty() { "Not detected".into() } else { self.gpus.join(", ") }
+    }
+}
+
+pub fn detect_hardware() -> Hardware {
+    let memory = detect_memory();
+    let logical_threads = logical_cpu_threads();
+    let cpu_name = detect_cpu_name();
+    let gpus = detect_gpus();
+    let total_gb = memory.map(|m| m.total_gb()).unwrap_or(0.0);
+    let discrete_gpu = gpus.iter().any(|name| is_discrete_gpu(name));
+    let tier = if total_gb < 8.0 || logical_threads <= 2 {
+        HardwareTier::Low
+    } else if total_gb >= 16.0 && logical_threads >= 8 && discrete_gpu {
+        HardwareTier::High
+    } else {
+        HardwareTier::Mid
+    };
+    Hardware { memory, cpu_name, logical_threads, gpus, tier }
+}
+
+fn is_discrete_gpu(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    ["geforce", "nvidia", "radeon rx", "radeon pro", "intel arc", "quadro", "firepro"]
+        .iter().any(|part| n.contains(part))
+}
+
+fn detect_cpu_name() -> String {
+    if let Ok(value) = std::env::var("PROCESSOR_IDENTIFIER") {
+        if !value.trim().is_empty() { return value.trim().to_string(); }
+    }
+    #[cfg(target_os = "linux")]
+    if let Ok(contents) = fs::read_to_string("/proc/cpuinfo") {
+        if let Some(value) = contents.lines().find_map(|line| {
+            line.split_once(':').and_then(|(key, value)|
+                if key.trim() == "model name" { Some(value.trim().to_string()) } else { None })
+        }) { return value; }
+    }
+    #[cfg(target_os = "macos")]
+    if let Ok(output) = Command::new("sysctl").args(["-n", "machdep.cpu.brand_string"]).output() {
+        let value = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if !value.is_empty() { return value; }
+    }
+    "Processor name unavailable".into()
+}
+
+fn detect_gpus() -> Vec<String> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let output = Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command",
+                "Get-CimInstance Win32_VideoController | ForEach-Object { $_.Name }"])
+            .creation_flags(CREATE_NO_WINDOW).output();
+        if let Ok(output) = output {
+            let names: Vec<String> = String::from_utf8_lossy(&output.stdout).lines()
+                .map(str::trim).filter(|s| !s.is_empty())
+                .map(str::to_string).collect();
+            if !names.is_empty() { return names; }
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(output) = Command::new("lspci").args(["-mm"]).output() {
+            let names: Vec<String> = String::from_utf8_lossy(&output.stdout).lines()
+                .filter(|line| {
+                    let n = line.to_ascii_lowercase();
+                    n.contains("vga") || n.contains("3d controller") || n.contains("display controller")
+                }).map(|line| line.split('"').nth(5).unwrap_or(line).trim().to_string())
+                .filter(|s| !s.is_empty()).collect();
+            if !names.is_empty() { return names; }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(output) = Command::new("system_profiler").arg("SPDisplaysDataType").output() {
+            let names: Vec<String> = String::from_utf8_lossy(&output.stdout).lines()
+                .filter_map(|line| line.trim().strip_prefix("Chipset Model:"))
+                .map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect();
+            if !names.is_empty() { return names; }
+        }
+    }
+    Vec::new()
 }
 
 /// Detect physical memory and memory currently available to applications.
@@ -28,46 +135,23 @@ pub fn detect_memory() -> Option<MemoryInfo> {
     {
         #[repr(C)]
         struct MemoryStatusEx {
-            length: u32,
-            memory_load: u32,
-            total_phys: u64,
-            avail_phys: u64,
-            total_page: u64,
-            avail_page: u64,
-            total_virtual: u64,
-            avail_virtual: u64,
-            avail_ext: u64,
+            length: u32, memory_load: u32, total_phys: u64, avail_phys: u64,
+            total_page: u64, avail_page: u64, total_virtual: u64, avail_virtual: u64, avail_ext: u64,
         }
-
         #[link(name = "kernel32")]
-        extern "system" {
-            fn GlobalMemoryStatusEx(buffer: *mut MemoryStatusEx) -> i32;
-        }
-
+        extern "system" { fn GlobalMemoryStatusEx(buffer: *mut MemoryStatusEx) -> i32; }
         let mut status = MemoryStatusEx {
-            length: std::mem::size_of::<MemoryStatusEx>() as u32,
-            memory_load: 0,
-            total_phys: 0,
-            avail_phys: 0,
-            total_page: 0,
-            avail_page: 0,
-            total_virtual: 0,
-            avail_virtual: 0,
-            avail_ext: 0,
+            length: std::mem::size_of::<MemoryStatusEx>() as u32, memory_load: 0,
+            total_phys: 0, avail_phys: 0, total_page: 0, avail_page: 0,
+            total_virtual: 0, avail_virtual: 0, avail_ext: 0,
         };
-        // SAFETY: status is a correctly sized, initialized MEMORYSTATUSEX.
-        if unsafe { GlobalMemoryStatusEx(&mut status) } != 0
-            && status.total_phys > 0
-            && status.avail_phys > 0
-        {
-            return Some(MemoryInfo {
-                total_bytes: status.total_phys,
-                available_bytes: status.avail_phys.min(status.total_phys),
-            });
+        // SAFETY: status is initialized and length matches MEMORYSTATUSEX.
+        if unsafe { GlobalMemoryStatusEx(&mut status) } != 0 && status.total_phys > 0 {
+            return Some(MemoryInfo { total_bytes: status.total_phys,
+                available_bytes: status.avail_phys.min(status.total_phys) });
         }
         return None;
     }
-
     #[cfg(target_os = "linux")]
     {
         let contents = fs::read_to_string("/proc/meminfo").ok()?;
@@ -80,58 +164,39 @@ pub fn detect_memory() -> Option<MemoryInfo> {
         let total_kib = value_kib("MemTotal:")?;
         let available_kib = value_kib("MemAvailable:")
             .or_else(|| Some(value_kib("MemFree:")? + value_kib("Buffers:")? + value_kib("Cached:")?))?;
-        if total_kib == 0 {
-            return None;
-        }
-        return Some(MemoryInfo {
-            total_bytes: total_kib.saturating_mul(1024),
-            available_bytes: available_kib.min(total_kib).saturating_mul(1024),
-        });
+        if total_kib == 0 { return None; }
+        return Some(MemoryInfo { total_bytes: total_kib.saturating_mul(1024),
+            available_bytes: available_kib.min(total_kib).saturating_mul(1024) });
     }
-
     #[cfg(target_os = "macos")]
     {
-        let total_output = Command::new("sysctl").args(["-n", "hw.memsize"]).output().ok()?;
-        let total_bytes = String::from_utf8_lossy(&total_output.stdout).trim().parse::<u64>().ok()?;
-        let vm_output = Command::new("vm_stat").output().ok()?;
-        let vm_text = String::from_utf8_lossy(&vm_output.stdout);
-        let first_line = vm_text.lines().next()?;
-        let page_size = first_line.split("page size of").nth(1)?
+        let total = Command::new("sysctl").args(["-n", "hw.memsize"]).output().ok()?;
+        let total_bytes = String::from_utf8_lossy(&total.stdout).trim().parse::<u64>().ok()?;
+        let vm = Command::new("vm_stat").output().ok()?;
+        let text = String::from_utf8_lossy(&vm.stdout);
+        let page_size = text.lines().next()?.split("page size of").nth(1)?
             .split_whitespace().next()?.parse::<u64>().ok()?;
         let pages = |label: &str| -> u64 {
-            vm_text.lines().find_map(|line| {
-                let rest = line.trim().strip_prefix(label)?;
-                rest.trim().trim_end_matches('.').parse::<u64>().ok()
-            }).unwrap_or(0)
+            text.lines().find_map(|line| line.trim().strip_prefix(label)
+                .and_then(|v| v.trim().trim_end_matches('.').parse::<u64>().ok())).unwrap_or(0)
         };
-        let available_pages = pages("Pages free:") + pages("Pages inactive:") + pages("Pages speculative:");
-        let available_bytes = available_pages.saturating_mul(page_size).min(total_bytes);
-        if total_bytes == 0 || available_bytes == 0 {
-            return None;
-        }
-        return Some(MemoryInfo { total_bytes, available_bytes });
+        let available = (pages("Pages free:") + pages("Pages inactive:") + pages("Pages speculative:"))
+            .saturating_mul(page_size).min(total_bytes);
+        if total_bytes == 0 || available == 0 { return None; }
+        return Some(MemoryInfo { total_bytes, available_bytes: available });
     }
-
     #[allow(unreachable_code)]
     None
 }
 
-/// Heap size from installed RAM alone. The cutoffs sit below 8, 16 and 32 GB because the
-/// operating system reports a little less than what is installed (an 8 GB PC shows about 7.8).
+/// Installed-memory baseline, accounting for the OS reporting slightly less than the label.
 pub fn baseline_ram_gb(total_gb: f64) -> u32 {
-    if total_gb >= 31.0 {
-        6
-    } else if total_gb >= 15.0 {
-        4
-    } else if total_gb >= 7.0 {
-        3
-    } else {
-        2
-    }
+    if total_gb >= 31.0 { 6 } else if total_gb >= 15.0 { 4 }
+    else if total_gb >= 7.0 { 3 } else { 2 }
 }
 
-/// Choose a modest heap based on both installed and currently available RAM.
-/// Keep at least 1 GiB clear for the OS on smaller systems and 2 GiB on larger systems.
+/// Keep a reserve for the operating system and other apps. The two-GB minimum is
+/// intentional for Minecraft compatibility; the UI separately warns when RAM is scarce.
 pub fn recommended_ram_gb(memory: MemoryInfo) -> u32 {
     let total_gb = memory.total_gb();
     let available_gb = memory.available_gb();
@@ -141,19 +206,22 @@ pub fn recommended_ram_gb(memory: MemoryInfo) -> u32 {
     baseline.min(available_budget).clamp(2, 8)
 }
 
-/// Conservative JVM settings: let Java grow the heap instead of committing the full
-/// maximum at startup, and avoid obscure or version-sensitive GC tuning flags.
+/// Recommended amount used by the CLI and by callers without saved settings.
+pub fn default_ram_gb() -> u32 {
+    detect_hardware().recommended_ram_gb()
+}
+
+/// Conservative JVM settings: Java grows the heap as needed instead of reserving it all at startup.
 pub fn jvm_arguments(ram_gb: u32) -> Vec<String> {
     vec![
-        "-Xms512M".to_string(),
+        "-Xms512M".into(),
         format!("-Xmx{}G", ram_gb.clamp(2, 8)),
-        "-XX:+UseG1GC".to_string(),
-        "-XX:MaxGCPauseMillis=100".to_string(),
-        "-XX:+ParallelRefProcEnabled".to_string(),
+        "-XX:+UseG1GC".into(),
+        "-XX:MaxGCPauseMillis=100".into(),
+        "-XX:+ParallelRefProcEnabled".into(),
     ]
 }
 
-/// Number of logical CPU threads visible to this process.
 pub fn logical_cpu_threads() -> usize {
     std::thread::available_parallelism().map(|count| count.get()).unwrap_or(1)
 }
@@ -161,30 +229,43 @@ pub fn logical_cpu_threads() -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-
     #[test]
-    fn recommendation_respects_total_and_available_memory() {
-        let roomy_8gb = MemoryInfo { total_bytes: 8 * GIB, available_bytes: 7 * GIB };
-        let busy_8gb = MemoryInfo { total_bytes: 8 * GIB, available_bytes: 3 * GIB };
-        let roomy_32gb = MemoryInfo { total_bytes: 32 * GIB, available_bytes: 24 * GIB };
-        assert_eq!(recommended_ram_gb(roomy_8gb), 3);
-        assert_eq!(recommended_ram_gb(busy_8gb), 2);
-        assert_eq!(recommended_ram_gb(roomy_32gb), 6);
+    fn memory_recommendation_respects_available_memory() {
+        let roomy = MemoryInfo { total_bytes: 8 * GIB, available_bytes: 7 * GIB };
+        let busy = MemoryInfo { total_bytes: 8 * GIB, available_bytes: 3 * GIB };
+        let large = MemoryInfo { total_bytes: 32 * GIB, available_bytes: 24 * GIB };
+        assert_eq!(recommended_ram_gb(roomy), 3);
+        assert_eq!(recommended_ram_gb(busy), 2);
+        assert_eq!(recommended_ram_gb(large), 6);
     }
-
     #[test]
-    fn slightly_less_than_installed_ram_still_counts() {
+    fn installed_ram_cutoffs_allow_for_hardware_reserved_memory() {
         assert_eq!(baseline_ram_gb(7.8), 3);
         assert_eq!(baseline_ram_gb(15.8), 4);
         assert_eq!(baseline_ram_gb(31.8), 6);
         assert_eq!(baseline_ram_gb(5.8), 2);
     }
-
     #[test]
-    fn jvm_arguments_keep_initial_heap_smaller_than_maximum() {
+    fn jvm_arguments_use_a_small_initial_heap() {
         let args = jvm_arguments(4);
         assert!(args.contains(&"-Xms512M".to_string()));
         assert!(args.contains(&"-Xmx4G".to_string()));
         assert!(args.contains(&"-XX:+UseG1GC".to_string()));
+    }
+    #[test]
+    fn gpu_classification_handles_common_vendors() {
+        assert!(is_discrete_gpu("NVIDIA GeForce GTX 1660"));
+        assert!(is_discrete_gpu("AMD Radeon RX 6600"));
+        assert!(is_discrete_gpu("Intel Arc A750"));
+        assert!(!is_discrete_gpu("Intel UHD Graphics 620"));
+    }
+    #[test]
+    fn hardware_tiers_are_stable() {
+        let low = Hardware { memory: Some(MemoryInfo { total_bytes: 8*GIB, available_bytes: 6*GIB }),
+            cpu_name: "test".into(), logical_threads: 2, gpus: vec![], tier: HardwareTier::Low };
+        assert_eq!(low.recommended_ram_gb(), 2);
+        let high = Hardware { memory: Some(MemoryInfo { total_bytes: 32*GIB, available_bytes: 24*GIB }),
+            cpu_name: "test".into(), logical_threads: 16, gpus: vec!["NVIDIA GeForce RTX".into()], tier: HardwareTier::High };
+        assert_eq!(high.recommended_ram_gb(), 6);
     }
 }
