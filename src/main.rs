@@ -60,6 +60,7 @@ enum Page {
     Home,
     Profiles,
     Mods,
+    Performance,
     Settings,
     About,
 }
@@ -116,6 +117,7 @@ struct App {
     art: Option<egui::TextureHandle>,
     ram: u32,
     recommended_ram: u32,
+    memory: Option<performance::MemoryInfo>,
     mods: Vec<ModChoice>,
     busy: Option<Task>,
     game_process: Option<Child>,
@@ -179,7 +181,9 @@ impl App {
         cc.egui_ctx.set_zoom_factor(settings.ui_scale);
         let (tx, rx) = channel();
         let mc_dir = minecraft_dir();
-        let recommended_ram = recommended_ram_gb(total_ram_gb());
+        let memory = performance::detect_memory();
+        let recommended_ram = memory.map(performance::recommended_ram_gb)
+            .unwrap_or_else(|| recommended_ram_gb(total_ram_gb()));
 
         // What happened to the last update attempt?
         let args: Vec<String> = std::env::args().collect();
@@ -210,6 +214,7 @@ impl App {
             art: None,
             ram: settings.ram_gb.unwrap_or(recommended_ram),
             recommended_ram,
+            memory,
             mods: MODS.iter().map(|m| ModChoice { slug: m.0, label: m.1, about: m.2, on: true }).collect(),
             busy: None,
             game_process: None,
@@ -383,7 +388,18 @@ impl App {
         });
     }
 
+    /// Refreshes live memory data. Automatic mode follows the current available RAM.
+    fn refresh_performance(&mut self) {
+        self.memory = performance::detect_memory();
+        self.recommended_ram = self.memory.map(performance::recommended_ram_gb)
+            .unwrap_or_else(|| recommended_ram_gb(total_ram_gb()));
+        if self.settings.ram_gb.is_none() {
+            self.ram = self.recommended_ram;
+        }
+    }
+
     fn start_install(&mut self) {
+        self.refresh_performance();
         let version = self.selected.clone();
         if version.is_empty() || self.busy.is_some() {
             return;
@@ -487,6 +503,7 @@ impl App {
     }
 
     fn start_launch(&mut self) {
+        self.refresh_performance();
         if let Some(pack) = self.active_pack() {
             self.start_modpack_launch(pack);
             return;
@@ -1097,7 +1114,9 @@ impl App {
                 ui.horizontal_wrapped(|ui| {
                     ui.label("Memory");
                     ui.spacing_mut().slider_width = (ui.available_width() - 130.0).clamp(70.0, 220.0);
-                    ui.add(egui::Slider::new(&mut self.ram, 2..=8).suffix(" GB"));
+                    if ui.add(egui::Slider::new(&mut self.ram, 2..=8).suffix(" GB")).changed() {
+                        self.settings.ram_gb = Some(self.ram);
+                    }
                     ui.label(RichText::new(format!("recommended {}", self.recommended_ram)).color(MUTED).small());
                 });
                 ui.separator();
@@ -1569,6 +1588,91 @@ impl App {
         if let Some((slug, title)) = install { self.start_resource_install(slug, title); }
     }
 
+    fn performance_page(&mut self, ui: &mut egui::Ui) {
+        ui.label(RichText::new("Performance Engine").size(26.0).strong().color(TEXT));
+        ui.label(RichText::new("Hardware-aware memory and Java tuning for your Minecraft session.").color(MUTED));
+        ui.add_space(8.0);
+
+        let memory = self.memory;
+        let cpu_threads = performance::logical_cpu_threads();
+        let mut refresh = false;
+        card(ui, Some("Hardware detection"), |ui| {
+            egui::Grid::new("performance-hardware").num_columns(2).spacing([28.0, 8.0]).show(ui, |ui| {
+                ui.label(RichText::new("Processor threads").color(MUTED));
+                ui.label(RichText::new(cpu_threads.to_string()).strong().color(TEXT));
+                ui.end_row();
+
+                ui.label(RichText::new("Installed system RAM").color(MUTED));
+                ui.label(RichText::new(memory.map(|m| format!("{:.1} GB", m.total_gb()))
+                    .unwrap_or_else(|| "Unavailable".into())).strong().color(TEXT));
+                ui.end_row();
+
+                ui.label(RichText::new("Currently available RAM").color(MUTED));
+                ui.label(RichText::new(memory.map(|m| format!("{:.1} GB", m.available_gb()))
+                    .unwrap_or_else(|| "Unavailable".into())).strong().color(TEXT));
+                ui.end_row();
+
+                ui.label(RichText::new("Recommended Minecraft RAM").color(MUTED));
+                ui.label(RichText::new(format!("{} GB", self.recommended_ram)).strong().color(ACCENT));
+                ui.end_row();
+            });
+            ui.add_space(6.0);
+            if ui.button("Refresh hardware detection").clicked() {
+                refresh = true;
+            }
+            if memory.map_or(false, |m| m.available_gb() < 2.5) {
+                ui.label(RichText::new("Available memory is low. Close other apps before launching Minecraft.").color(WARN));
+            }
+        });
+        if refresh {
+            self.refresh_performance();
+        }
+
+        let mut auto = self.settings.ram_gb.is_none();
+        let mut ram_value = self.ram;
+        let mut auto_changed = false;
+        let mut ram_changed = false;
+        let mut reset = false;
+        let mut jvm_preview = performance::jvm_arguments(self.ram).join("\n");
+        let recommended = self.recommended_ram;
+        card(ui, Some("Memory and JVM"), |ui| {
+            if ui.checkbox(&mut auto, "Automatically recommend RAM using available memory").changed() {
+                auto_changed = true;
+            }
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Minecraft memory allocation");
+                if ui.add_enabled(!auto, egui::Slider::new(&mut ram_value, 2..=8).suffix(" GB").fixed_decimals(0)).changed() {
+                    ram_changed = true;
+                }
+            });
+            ui.label(RichText::new(format!("Current allocation: {} GB  ·  Recommended: {} GB",
+                if auto { recommended } else { ram_value }, recommended)).color(MUTED));
+            if ui.button("Use recommended allocation").clicked() {
+                reset = true;
+            }
+            ui.separator();
+            ui.label(RichText::new("Generated JVM arguments").strong().color(TEXT));
+            ui.add(egui::TextEdit::multiline(&mut jvm_preview)
+                .desired_rows(4)
+                .code_editor()
+                .interactive(false));
+        });
+
+        self.ram = ram_value.clamp(2, 8);
+        if reset || (auto_changed && auto) {
+            self.settings.ram_gb = None;
+            self.refresh_performance();
+            let _ = settings::save(&self.settings);
+        } else if auto_changed || ram_changed {
+            self.settings.ram_gb = Some(self.ram);
+            let _ = settings::save(&self.settings);
+        }
+        card(ui, Some("What this changes"), |ui| {
+            ui.label("Swift selects a sensible Java heap size and applies a small set of broadly compatible G1 garbage-collector options.");
+            ui.label(RichText::new("JVM tuning can help memory behavior and reduce avoidable pauses, but it cannot guarantee 300+ FPS. Frame rate depends heavily on the CPU, GPU, resolution, render distance, world, and installed mods.").color(MUTED));
+        });
+    }
+
     fn settings_page(&mut self, ui: &mut egui::Ui) {
         self.notice_banner(ui);
         self.updates_card(ui);
@@ -1808,6 +1912,7 @@ impl eframe::App for App {
                         Page::Home => {}
                         Page::Profiles => self.profiles_page(ui),
                         Page::Mods => self.mods_page(ui),
+                        Page::Performance => self.performance_page(ui),
                         Page::Settings => self.settings_page(ui),
                         Page::About => self.about_page(ui),
                     }
