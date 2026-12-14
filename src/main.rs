@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::process::Child;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::thread;
+use swift_core::auth::{self, MicrosoftAccount};
 use swift_core::mods::{self, Extra, ModHit};
 use swift_core::settings::{self, Settings};
 use swift_core::update::{self, Release, Source, Staged};
@@ -44,6 +45,7 @@ enum Msg {
     ModpackDone { result: Res<modpacks::InstalledModpack> },
     ModpackActivity(String),
     ModpackRemoved { slug: String, result: Res<()> },
+    MicrosoftLogin(Res<MicrosoftAccount>),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -107,6 +109,9 @@ struct App {
     versions: Versions,
     selected: String,
     offline_username: String,
+    microsoft_account: Option<MicrosoftAccount>,
+    auth_busy: bool,
+    auth_error: Option<String>,
     profiles_open: bool,
     art: Option<egui::TextureHandle>,
     ram: u32,
@@ -198,6 +203,9 @@ impl App {
             versions: Versions::Loading,
             selected: String::new(),
             offline_username: settings.player_name.clone(),
+            microsoft_account: None,
+            auth_busy: false,
+            auth_error: None,
             profiles_open: false,
             art: None,
             ram: settings.ram_gb.unwrap_or(recommended_ram),
@@ -466,6 +474,18 @@ impl App {
         self.confirm_remove = false;
     }
 
+    fn start_microsoft_login(&mut self) {
+        if self.auth_busy || self.microsoft_account.is_some() { return; }
+        self.auth_busy = true;
+        self.auth_error = None;
+        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+        thread::spawn(move || {
+            let result = auth::sign_in();
+            let _ = tx.send(Msg::MicrosoftLogin(result));
+            ctx.request_repaint();
+        });
+    }
+
     fn start_launch(&mut self) {
         if let Some(pack) = self.active_pack() {
             self.start_modpack_launch(pack);
@@ -475,13 +495,17 @@ impl App {
             return;
         }
         let username = self.offline_username.clone();
+        let account = self.microsoft_account.clone();
         let ram = self.ram;
         self.remember_choices();
         let dir = self.mc_dir.clone();
         self.begin(Task::Launch);
         let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
         thread::spawn(move || {
-            let result = launch_offline(&dir, &username, ram);
+            let result = match account {
+                Some(account) => launch_microsoft(&dir, &account.username, &account.uuid, &account.access_token, ram),
+                None => launch_offline(&dir, &username, ram),
+            };
             let _ = tx.send(Msg::Launched(result));
             ctx.request_repaint();
         });
@@ -588,6 +612,13 @@ impl App {
     fn drain(&mut self) {
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
+                Msg::MicrosoftLogin(result) => {
+                    self.auth_busy = false;
+                    match result {
+                        Ok(account) => { self.auth_error = None; self.microsoft_account = Some(account); }
+                        Err(error) => self.auth_error = Some(error),
+                    }
+                }
                 Msg::Versions(Ok(v)) if !v.is_empty() => {
                     if self.selected.is_empty() || !v.contains(&self.selected) {
                         // Prefer the version that is already installed, otherwise the newest.
@@ -993,7 +1024,33 @@ impl App {
         }
     }
 
+    fn account_card(&mut self, ui: &mut egui::Ui) {
+        let mut start_login = false;
+        let mut sign_out = false;
+        card(ui, Some("Microsoft Account"), |ui| {
+            if let Some(account) = &self.microsoft_account {
+                ui.horizontal(|ui| {
+                    dot(ui, ACCENT, true);
+                    ui.label(RichText::new(&account.username).strong().color(TEXT));
+                    ui.label(RichText::new("Minecraft Java verified").small().color(ACCENT));
+                });
+                if ui.small_button("Sign out").clicked() { sign_out = true; }
+            } else {
+                ui.label(RichText::new("Sign in to play online with your Microsoft Minecraft account.").color(MUTED).small());
+                if ui.add_enabled(!self.auth_busy, primary_button("Sign in with Microsoft")).clicked() { start_login = true; }
+                if self.auth_busy {
+                    ui.horizontal(|ui| { ui.spinner(); ui.label(RichText::new("Waiting for Microsoft sign-in in your browser...").color(MUTED).small()); });
+                }
+            }
+            if let Some(error) = &self.auth_error { ui.label(RichText::new(error).color(BAD).small()); }
+            ui.label(RichText::new("Your sign-in token stays in memory and is cleared when Swift Launcher closes.").color(MUTED).small());
+        });
+        if sign_out { self.microsoft_account = None; self.auth_error = None; }
+        if start_login { self.start_microsoft_login(); }
+    }
+
     fn home_body(&mut self, ui: &mut egui::Ui) {
+        self.account_card(ui);
         let busy = self.busy.is_some();
         let mut retry = false;
         card(ui, Some("Setup"), |ui| {
