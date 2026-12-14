@@ -19,7 +19,7 @@ OutputBaseFilename=Swift-Launcher-Setup-{#AppVersion}
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
-SetupIconFile=..\\assets\\swift-launcher.ico
+SetupIconFile=..\assets\swift-launcher.ico
 UninstallDisplayIcon={app}\swift-launcher.exe
 CloseApplications=yes
 RestartApplications=no
@@ -30,8 +30,8 @@ Source: "..\dist\swift-launcher-cli-windows-x64.exe"; DestDir: "{app}"; DestName
 
 
 [Icons]
-Name: "{group}\Swift Launcher"; Filename: "{app}\swift-launcher.exe"
-Name: "{autodesktop}\Swift Launcher"; Filename: "{app}\swift-launcher.exe"
+Name: "{group}\Swift Launcher"; Filename: "{app}\swift-launcher.exe"; IconFilename: "{app}\swift-launcher.exe"
+Name: "{autodesktop}\Swift Launcher"; Filename: "{app}\swift-launcher.exe"; IconFilename: "{app}\swift-launcher.exe"
 
 [Run]
 Filename: "{app}\swift-launcher.exe"; Description: "Launch Swift Launcher"; Flags: postinstall nowait skipifsilent
