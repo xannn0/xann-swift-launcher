@@ -13,6 +13,7 @@
 pub mod auth;
 pub mod mods;
 pub mod modpacks;
+pub mod performance;
 pub mod resource_packs;
 pub mod settings;
 pub mod update;
@@ -159,87 +160,24 @@ fn home_dir() -> Option<PathBuf> {
     env::var_os("HOME").or_else(|| env::var_os("USERPROFILE")).map(PathBuf::from)
 }
 
-/// Total RAM in GB; falls back to 8 if it cannot be read.
+/// Total physical RAM in GB; keeps the legacy API used by the CLI.
 pub fn total_ram_gb() -> f64 {
-    #[cfg(target_os = "linux")]
-    {
-        if let Ok(s) = fs::read_to_string("/proc/meminfo") {
-            for line in s.lines() {
-                if let Some(rest) = line.strip_prefix("MemTotal:") {
-                    if let Some(kb) = rest.split_whitespace().next().and_then(|v| v.parse::<f64>().ok()) {
-                        return kb / 1024.0 / 1024.0;
-                    }
-                }
-            }
-        }
-    }
-    #[cfg(target_os = "macos")]
-    {
-        if let Ok(o) = std::process::Command::new("sysctl").args(["-n", "hw.memsize"]).output() {
-            if let Ok(b) = String::from_utf8_lossy(&o.stdout).trim().parse::<f64>() {
-                return b / 1024.0 / 1024.0 / 1024.0;
-            }
-        }
-    }
-    #[cfg(target_os = "windows")]
-    {
-        #[repr(C)]
-        struct MemoryStatusEx {
-            length: u32,
-            load: u32,
-            total_phys: u64,
-            avail_phys: u64,
-            total_page: u64,
-            avail_page: u64,
-            total_virtual: u64,
-            avail_virtual: u64,
-            avail_ext: u64,
-        }
-        #[link(name = "kernel32")]
-        extern "system" {
-            fn GlobalMemoryStatusEx(buf: *mut MemoryStatusEx) -> i32;
-        }
-        let mut st = MemoryStatusEx {
-            length: std::mem::size_of::<MemoryStatusEx>() as u32,
-            load: 0,
-            total_phys: 0,
-            avail_phys: 0,
-            total_page: 0,
-            avail_page: 0,
-            total_virtual: 0,
-            avail_virtual: 0,
-            avail_ext: 0,
-        };
-        // SAFETY: st is a correctly sized, initialised MEMORYSTATUSEX with `length` set.
-        if unsafe { GlobalMemoryStatusEx(&mut st) } != 0 {
-            return st.total_phys as f64 / 1024.0 / 1024.0 / 1024.0;
-        }
-    }
-    8.0
+    performance::detect_memory().map(|m| m.total_gb()).unwrap_or(8.0)
 }
 
-/// More RAM does not mean more FPS: oversized heaps cause longer GC pauses.
+/// Baseline recommendation when only total RAM is known.
 pub fn recommended_ram_gb(total: f64) -> u32 {
-    if total >= 16.0 {
-        4
-    } else if total >= 8.0 {
-        3
-    } else {
-        2
-    }
+    if total >= 16.0 { 4 } else if total >= 8.0 { 3 } else { 2 }
 }
 
 fn java_args(ram: u32) -> String {
-    format!(
-        "-Xmx{r}G -Xms{r}G -XX:+UnlockExperimentalVMOptions -XX:+UseG1GC -XX:G1NewSizePercent=20 \
-         -XX:G1ReservePercent=20 -XX:MaxGCPauseMillis=50 -XX:G1HeapRegionSize=32M \
-         -XX:+ParallelRefProcEnabled -XX:+DisableExplicitGC",
-        r = ram
-    )
+    performance::jvm_arguments(ram.clamp(2, 8)).join(" ")
 }
 
-/// Puts Swift's memory and GC flags ahead of the profile's own JVM arguments and main class.
+/// Adds conservative Swift JVM flags and removes existing heap-size flags so there is
+/// exactly one effective Xms/Xmx pair. Other Minecraft/loader arguments are preserved.
 pub(crate) fn add_java_args(args: &mut Vec<String>, ram: u32) {
+    args.retain(|arg| !arg.starts_with("-Xms") && !arg.starts_with("-Xmx"));
     args.splice(0..0, java_args(ram).split_whitespace().map(String::from));
 }
 
