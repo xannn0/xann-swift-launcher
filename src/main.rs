@@ -1167,22 +1167,26 @@ impl App {
             }
         }
         if !self.extras.is_empty() {
-            card(ui, Some("Your mods"), |ui| {
-                for e in &self.extras {
-                    ui.horizontal(|ui| {
-                        project_icon(ui, self.mod_icons.get(&e.slug), &e.title, 28.0);
-                        ui.label(RichText::new(&e.title).color(TEXT));
-                        ui.label(RichText::new(&e.version).color(MUTED).small());
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if busy.as_deref() == Some(e.slug.as_str()) {
-                                ui.spinner();
-                            } else if ui.add_enabled(busy.is_none(), egui::Button::new("Remove")).clicked() {
-                                remove = Some(e.slug.clone());
-                            }
-                        });
-                    });
-                }
+            egui::CollapsingHeader::new(format!("Your mods ({})", self.extras.len()))
+                .default_open(false)
+                .show(ui, |ui| {
+    card(ui, Some("Your mods"), |ui| {
+        for e in &self.extras {
+            ui.horizontal(|ui| {
+                project_icon(ui, self.mod_icons.get(&e.slug), &e.title, 28.0);
+                ui.label(RichText::new(&e.title).color(TEXT));
+                ui.label(RichText::new(&e.version).color(MUTED).small());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if busy.as_deref() == Some(e.slug.as_str()) {
+                        ui.spinner();
+                    } else if ui.add_enabled(busy.is_none(), egui::Button::new("Remove")).clicked() {
+                        remove = Some(e.slug.clone());
+                    }
+                });
             });
+        }
+    });
+                });
         }
         let builtin: Vec<&str> = MODS.iter().map(|m| m.0).collect();
         for h in self.mod_hits.iter().filter(|_| !self.show_installed_only) {
