@@ -1,10 +1,13 @@
 //! Browser-based Microsoft account sign-in for Minecraft Java.
 //!
-//! Uses the PKCE flow from mc-launcher-core. Tokens are deliberately kept in
-//! memory only in this first implementation; nothing secret is written to disk.
+//! Uses the PKCE flow from mc-launcher-core. The refresh token is saved (encrypted,
+//! see `session`) so the next start can sign in without the browser. Access tokens
+//! are only ever held in memory.
 
+use crate::session;
 use mc_launcher_core::auth::microsoft_account::{
-    complete_login, get_secure_login_data,
+    authenticate_with_minecraft, authenticate_with_xbl, authenticate_with_xsts, complete_login,
+    get_profile, get_secure_login_data,
 };
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
@@ -16,21 +19,28 @@ use std::time::{Duration, Instant};
 /// It is not a client secret and is safe to ship in a desktop application.
 const DEFAULT_CLIENT_ID: &str = "c44b4083-3bb0-49c1-b47d-974e53cbdf3c";
 const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(300);
+const TOKEN_URL: &str = "https://login.microsoftonline.com/consumers/oauth2/v2.0/token";
 
 #[derive(Clone)]
 pub struct MicrosoftAccount {
     pub username: String,
     pub uuid: String,
     pub access_token: String,
+    /// False when the sign-in could not be saved for next time.
+    pub remembered: bool,
+}
+
+fn client_id() -> String {
+    std::env::var("SWIFT_MSA_CLIENT_ID")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| DEFAULT_CLIENT_ID.to_string())
 }
 
 /// Starts Microsoft sign-in in the system browser and validates the resulting
 /// Minecraft Java profile through Microsoft, Xbox Live, XSTS, and Minecraft Services.
 pub fn sign_in() -> Result<MicrosoftAccount, String> {
-    let client_id = std::env::var("SWIFT_MSA_CLIENT_ID")
-        .ok()
-        .filter(|value| !value.trim().is_empty())
-        .unwrap_or_else(|| DEFAULT_CLIENT_ID.to_string());
+    let client_id = client_id();
 
     let listener = TcpListener::bind(("localhost", 0))
         .map_err(|e| format!("Could not start the local Microsoft sign-in listener: {}", e))?;
@@ -133,11 +143,94 @@ pub fn sign_in() -> Result<MicrosoftAccount, String> {
         return Err("Microsoft sign-in completed, but Minecraft did not return a usable Java profile.".into());
     }
 
+    let remembered = session::save(&result.refresh_token).is_ok();
+    if !remembered {
+        // Never leave a previous account's sign-in behind.
+        let _ = session::clear();
+    }
+
     Ok(MicrosoftAccount {
         username: result.name,
         uuid: result.id,
         access_token: result.access_token,
+        remembered,
     })
+}
+
+/// Signs in again with the saved refresh token. `Ok(None)` means nothing is saved.
+///
+/// The saved sign-in is deleted only when Microsoft rejects it, so being offline or
+/// an outage does not sign anyone out.
+pub fn restore() -> Result<Option<MicrosoftAccount>, String> {
+    let Some(saved) = session::load() else { return Ok(None) };
+    let (access_token, new_refresh_token) = refresh(&client_id(), &saved)?;
+    // Save the replacement first, so a later failure cannot lose it.
+    let remembered = match new_refresh_token {
+        Some(token) => session::save(&token).is_ok(),
+        None => true,
+    };
+
+    let retry = |e: String| format!("Could not restore your sign-in: {}", e);
+    let xbl = authenticate_with_xbl(&access_token).map_err(|e| retry(e.to_string()))?;
+    let user_hash = xbl.display_claims.xui.first()
+        .map(|x| x.uhs.clone())
+        .ok_or_else(|| retry("Xbox Live returned no user.".into()))?;
+    let xsts = authenticate_with_xsts(&xbl.token).map_err(|e| retry(e.to_string()))?;
+    let minecraft = authenticate_with_minecraft(&user_hash, &xsts.token).map_err(|e| retry(e.to_string()))?;
+    let profile = get_profile(&minecraft.access_token).map_err(|e| retry(e.to_string()))?;
+    if profile.name.trim().is_empty() || profile.id.trim().is_empty() || minecraft.access_token.is_empty() {
+        return Err(retry("Minecraft did not return a usable Java profile.".into()));
+    }
+
+    Ok(Some(MicrosoftAccount {
+        username: profile.name,
+        uuid: profile.id,
+        access_token: minecraft.access_token,
+        remembered,
+    }))
+}
+
+/// Trades a refresh token for a new access token (and usually a new refresh token).
+fn refresh(client_id: &str, refresh_token: &str) -> Result<(String, Option<String>), String> {
+    let response = ureq::post(TOKEN_URL)
+        .timeout(Duration::from_secs(30))
+        .send_form(&[
+            ("client_id", client_id),
+            ("scope", "XboxLive.signin offline_access"),
+            ("refresh_token", refresh_token),
+            ("grant_type", "refresh_token"),
+        ]);
+    match response {
+        Ok(response) => {
+            let body = response.into_string()
+                .map_err(|e| format!("Could not restore your sign-in: {}", e))?;
+            parse_tokens(&body)
+        }
+        Err(ureq::Error::Status(status, response)) => {
+            if is_rejected(&response.into_string().unwrap_or_default()) {
+                let _ = session::clear();
+                Err("Your saved Microsoft sign-in has expired. Please sign in again.".into())
+            } else {
+                Err(format!("Could not restore your sign-in (Microsoft returned HTTP {}).", status))
+            }
+        }
+        Err(e) => Err(format!("Could not reach Microsoft to restore your sign-in: {}", e)),
+    }
+}
+
+fn parse_tokens(body: &str) -> Result<(String, Option<String>), String> {
+    let json: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
+    let text = |key: &str| json[key].as_str().filter(|v| !v.is_empty()).map(str::to_string);
+    let access = text("access_token")
+        .ok_or_else(|| "Could not restore your sign-in: Microsoft sent no access token.".to_string())?;
+    Ok((access, text("refresh_token")))
+}
+
+/// `invalid_grant` is OAuth's answer for an expired or revoked refresh token.
+fn is_rejected(body: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(body)
+        .map(|json| json["error"] == "invalid_grant")
+        .unwrap_or(false)
 }
 
 fn parse_callback_target(target: &str, expected_state: &str) -> Result<String, String> {
@@ -285,5 +378,21 @@ mod tests {
             "expected",
         ).unwrap_err();
         assert!(error.starts_with("Microsoft sign-in was not completed"));
+    }
+
+    #[test]
+    fn only_invalid_grant_discards_the_saved_sign_in() {
+        assert!(is_rejected(r#"{"error":"invalid_grant"}"#));
+        assert!(!is_rejected(r#"{"error":"temporarily_unavailable"}"#));
+        assert!(!is_rejected("<html>502</html>"));
+        assert!(!is_rejected(""));
+    }
+
+    #[test]
+    fn refresh_response_yields_the_rotated_token() {
+        let (access, refresh) = parse_tokens(r#"{"access_token":"a","refresh_token":"r"}"#).unwrap();
+        assert_eq!((access.as_str(), refresh.as_deref()), ("a", Some("r")));
+        assert_eq!(parse_tokens(r#"{"access_token":"a"}"#).unwrap().1, None);
+        assert!(parse_tokens("{}").is_err());
     }
 }

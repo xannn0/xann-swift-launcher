@@ -15,13 +15,13 @@ The window app installs the selected Minecraft version, Fabric, the required Jav
 2. Select a Minecraft version from the supported-version list.
 3. Choose the RAM allocation and performance mods.
 4. Click **Install** and wait for Minecraft, Fabric, Java, and the mods to finish installing.
-5. Enter an offline player name and click **Launch Minecraft**.
+5. Sign in with Microsoft, or enter an offline player name, and click **Play**. Your Microsoft sign-in is remembered until you sign out.
 
 Swift stores the game instance, worlds, settings, and mods in the separate `.minecraft/swift` folder. Installing or updating the launcher does not remove that folder.
 
 ### Offline account limitations
 
-The current Stage 1 account mode creates a local offline player identity. It is useful for local single-player testing, but it is not a Microsoft-authenticated Minecraft account. Online-mode servers and other services that require official account authentication will reject offline identities. Microsoft and Ely.by authentication are planned separately and are not included in this build.
+Offline mode creates a local player identity. It is useful for single-player testing, but online-mode servers will reject it. Use [Microsoft sign-in](docs/MICROSOFT_ACCOUNT_LOGIN.md) for those. Ely.by sign-in is not included.
 
 ## Supported versions and mods
 
