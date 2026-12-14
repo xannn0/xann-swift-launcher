@@ -290,8 +290,9 @@ impl App {
             Page::Home => 165.0,
             Page::Profiles => 240.0,
             Page::Mods => 310.0,
-            Page::Settings => 427.0,
-            Page::About => 489.0,
+            Page::Performance => 390.0,
+            Page::Settings => 470.0,
+            Page::About => 535.0,
         };
         let at = ui.ctx().animate_value_with_time(egui::Id::unique("nav-highlight"), target, SLIDE);
         let highlight = rgb(48, 41, 82);
@@ -301,8 +302,9 @@ impl App {
             (Page::Home, "Home", Icon::Home, 165.0),
             (Page::Profiles, "Profiles", Icon::Layers, 240.0),
             (Page::Mods, "Explore", Icon::Compass, 310.0),
-            (Page::Settings, "Settings", Icon::Gear, 427.0),
-            (Page::About, "About", Icon::Info, 489.0),
+            (Page::Performance, "Performance", Icon::Sun, 390.0),
+            (Page::Settings, "Settings", Icon::Gear, 470.0),
+            (Page::About, "About", Icon::Info, 535.0),
         ] {
             let selected = self.page == page;
             let r = c.rect(15.0, y - 34.0, 186.0, 68.0);
@@ -317,7 +319,7 @@ impl App {
                 c.p.circle_filled(c.pt(186.0, y), 5.0 * k, GREEN);
             }
         }
-        c.p.line_segment([c.pt(35.0, 369.0), c.pt(192.0, 369.0)], Stroke::new(1.0, EDGE));
+        c.p.line_segment([c.pt(35.0, 431.0), c.pt(192.0, 431.0)], Stroke::new(1.0, EDGE));
         c.text(36.0, h - 42.0, &format!("v{}", APP_VERSION), 16.0, Weight::Regular, SOFT);
     }
 
