@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::thread;
 use swift_core::auth::{self, MicrosoftAccount};
+use swift_core::session;
 use swift_core::mods::{self, Extra, ModHit};
 use swift_core::settings::{self, Settings};
 use swift_core::update::{self, Release, Source, Staged};
@@ -35,6 +36,7 @@ enum Msg {
     ModActivity(String),
     ModIcon { slug: String, bytes: Option<Vec<u8>> },
     MicrosoftLogin(Res<MicrosoftAccount>),
+    MicrosoftRestore(Res<Option<MicrosoftAccount>>),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -95,6 +97,7 @@ struct App {
     offline_username: String,
     microsoft_account: Option<MicrosoftAccount>,
     auth_busy: bool,
+    auth_restoring: bool,
     auth_error: Option<String>,
     ram: u32,
     recommended_ram: u32,
@@ -163,6 +166,7 @@ impl App {
             offline_username: "Player".to_string(),
             microsoft_account: None,
             auth_busy: false,
+            auth_restoring: false,
             auth_error: None,
             ram: recommended_ram,
             recommended_ram,
@@ -196,6 +200,7 @@ impl App {
         };
         app.extras = mods::list_extras(&game_dir(&app.mc_dir));
         app.load_versions();
+        app.start_restore();
         if app.settings.check_on_startup {
             app.start_check();
         }
@@ -344,8 +349,25 @@ impl App {
         });
     }
 
+    /// Signs back in with the saved login, if there is one.
+    fn start_restore(&mut self) {
+        if self.auth_busy || self.microsoft_account.is_some() || !session::exists() {
+            return;
+        }
+        self.auth_busy = true;
+        self.auth_restoring = true;
+        self.auth_error = None;
+        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+        thread::spawn(move || {
+            let result = auth::restore();
+            let _ = tx.send(Msg::MicrosoftRestore(result));
+            ctx.request_repaint();
+        });
+    }
+
     fn start_launch(&mut self) {
-        if self.busy.is_some() || self.status.is_none() {
+        // Waiting for the restore keeps Play from silently starting offline.
+        if self.busy.is_some() || self.status.is_none() || self.auth_restoring {
             return;
         }
         let username = self.offline_username.clone();
@@ -494,6 +516,14 @@ impl App {
                             self.microsoft_account = None;
                             self.auth_error = Some(error);
                         }
+                    }
+                }
+                Msg::MicrosoftRestore(result) => {
+                    self.auth_busy = false;
+                    self.auth_restoring = false;
+                    match result {
+                        Ok(account) => self.microsoft_account = account,
+                        Err(error) => self.auth_error = Some(error),
                     }
                 }
                 Msg::ModIcon { slug, bytes } => {
@@ -876,6 +906,7 @@ impl App {
     fn account_card(&mut self, ui: &mut egui::Ui) {
         let mut start_login = false;
         let mut sign_out = false;
+        let mut retry_restore = false;
         card(ui, Some("Microsoft Account"), |ui| {
             if let Some(account) = &self.microsoft_account {
                 ui.horizontal_wrapped(|ui| {
@@ -883,9 +914,17 @@ impl App {
                     ui.label(RichText::new(&account.username).strong().color(TEXT));
                 });
                 ui.label(RichText::new("Minecraft Java profile verified").color(ACCENT).small());
+                if !account.remembered {
+                    ui.label(RichText::new("This sign-in could not be saved, so you will need to sign in again next time.").color(MUTED).small());
+                }
                 if ui.small_button("Sign out").clicked() {
                     sign_out = true;
                 }
+            } else if self.auth_restoring {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(RichText::new("Signing you back in...").color(MUTED));
+                });
             } else {
                 ui.label(RichText::new("Sign in to play with your Microsoft Minecraft account.").color(TEXT));
                 let button = ui.add_enabled(!self.auth_busy, primary_button("Sign in with Microsoft"));
@@ -902,11 +941,29 @@ impl App {
             if let Some(error) = &self.auth_error {
                 ui.label(RichText::new(error).color(BAD).small());
             }
-            ui.label(RichText::new("Your sign-in token stays in memory and is cleared when you close Swift Launcher.").color(MUTED).small());
+            if self.microsoft_account.is_none() && !self.auth_busy && session::exists() {
+                ui.horizontal_wrapped(|ui| {
+                    if ui.small_button("Try saved sign-in again").clicked() {
+                        retry_restore = true;
+                    }
+                    if ui.small_button("Forget saved sign-in").clicked() {
+                        sign_out = true;
+                    }
+                });
+            }
+            let note = if cfg!(windows) {
+                "Your sign-in is saved encrypted on this PC until you sign out."
+            } else {
+                "Your sign-in is cleared when you close Swift Launcher."
+            };
+            ui.label(RichText::new(note).color(MUTED).small());
         });
         if sign_out {
             self.microsoft_account = None;
-            self.auth_error = None;
+            self.auth_error = session::clear().err();
+        }
+        if retry_restore {
+            self.start_restore();
         }
         if start_login {
             self.start_microsoft_login();
@@ -1045,7 +1102,7 @@ impl App {
                     .fill(ACCENT)
                     .corner_radius(8)
                     .min_size(egui::vec2((ui.available_width()).max(120.0), 38.0));
-                if ui.add_enabled(!busy, launch).clicked() {
+                if ui.add_enabled(!busy && !self.auth_restoring, launch).clicked() {
                     self.start_launch();
                 }
             }

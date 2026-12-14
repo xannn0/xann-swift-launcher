@@ -32,5 +32,8 @@ Source: "..\dist\swift-launcher-cli-windows-x64.exe"; DestDir: "{app}"; DestName
 Name: "{group}\Swift Launcher"; Filename: "{app}\swift-launcher.exe"
 Name: "{autodesktop}\Swift Launcher"; Filename: "{app}\swift-launcher.exe"
 
+[UninstallDelete]
+Type: files; Name: "{userappdata}\SwiftLauncher\account.bin"
+
 [Run]
 Filename: "{app}\swift-launcher.exe"; Description: "Launch Swift Launcher"; Flags: postinstall nowait skipifsilent

@@ -1,6 +1,13 @@
 # Changelog
 
+## 1.7.1
+
+- Your Microsoft sign-in is now remembered. Swift Launcher signs you back in when it starts.
+- The saved sign-in is encrypted for your Windows account. **Sign out** deletes it.
+
 ## 1.7.0
+
+- Added Microsoft account sign-in through your browser, so Play can launch with your Minecraft Java profile.
 
 - Added a Windows installer with Start Menu and optional desktop shortcuts.
 - Installs per-user under Local AppData, so the built-in updater can replace the launcher without administrator access.

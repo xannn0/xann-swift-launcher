@@ -2,7 +2,7 @@
 
 Swift Launcher uses the system browser for Microsoft sign-in. The desktop flow uses an OAuth authorization code with PKCE and a temporary loopback callback on `localhost`.
 
-## What the first implementation does
+## What sign-in does
 
 1. Opens the Microsoft sign-in page in the default browser.
 2. Receives the authorization response on a temporary local-only listener.
@@ -11,7 +11,11 @@ Swift Launcher uses the system browser for Microsoft sign-in. The desktop flow u
 5. Fetches the Minecraft Java profile. Sign-in is rejected when Minecraft Services reports that the account has no Java profile.
 6. Keeps the Minecraft access token in memory so the Play button can launch using the authenticated profile.
 
-The access token is not written to settings or logs. Closing Swift Launcher clears the in-memory session, so this first test implementation requires signing in again after reopening the app. Token refresh and secure credential storage are intentionally left for a follow-up implementation.
+## Staying signed in
+
+The Microsoft refresh token is saved to `%APPDATA%\SwiftLauncher\account.bin`, encrypted with Windows DPAPI so that only the same Windows user can read it. At startup Swift Launcher uses it to sign in again without opening the browser. **Sign out** and uninstalling delete the file. If Microsoft rejects the token, the file is deleted and you sign in again; network errors leave it in place.
+
+Access tokens are never written to disk or logs. Builds for other systems do not save the sign-in.
 
 ## Microsoft app registration
 
