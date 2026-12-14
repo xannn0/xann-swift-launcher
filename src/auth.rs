@@ -4,7 +4,8 @@
 //! memory only in this first implementation; nothing secret is written to disk.
 
 use mc_launcher_core::auth::microsoft_account::{
-    complete_login, get_secure_login_data,
+    authenticate_with_xbl, authenticate_with_xsts, get_authorization_token, get_profile,
+    get_secure_login_data,
 };
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
@@ -108,36 +109,104 @@ pub fn sign_in() -> Result<MicrosoftAccount, String> {
         }
     };
 
-    let result = complete_login(
+    let (username, uuid, access_token) = complete_login_with_diagnostics(
         &client_id,
-        None,
         &redirect_uri,
         &auth_code,
-        Some(&code_verifier),
+        &code_verifier,
     )
-    .map_err(|e| {
-        let message = e.to_string();
-        if message.contains("not own minecraft") {
-            "This Microsoft account does not have a Minecraft Java profile. Sign in with the account that owns Minecraft: Java Edition.".to_string()
-        } else if message.contains("Azure App not permitted") {
-            "Microsoft rejected this app registration. Check that the app allows personal Microsoft accounts and has the localhost desktop redirect configured.".to_string()
-        } else {
-            format!("Minecraft account verification failed: {}", message)
-        }
-    })?;
+    .map_err(|message| format!("Minecraft account verification failed: {}", message))?;
 
-    if result.name.trim().is_empty()
-        || result.id.trim().is_empty()
-        || result.access_token.trim().is_empty()
-    {
+    if username.trim().is_empty() || uuid.trim().is_empty() || access_token.trim().is_empty() {
         return Err("Microsoft sign-in completed, but Minecraft did not return a usable Java profile.".into());
     }
 
-    Ok(MicrosoftAccount {
-        username: result.name,
-        uuid: result.id,
-        access_token: result.access_token,
-    })
+    Ok(MicrosoftAccount { username, uuid, access_token })
+}
+
+/// Runs the Xbox-to-Minecraft exchange while preserving Minecraft Services'
+/// actual HTTP error response. mc-launcher-core 0.1.2 attempts to decode every
+/// response as a success struct, which hides useful 4xx/5xx service errors.
+fn complete_login_with_diagnostics(
+    client_id: &str,
+    redirect_uri: &str,
+    auth_code: &str,
+    code_verifier: &str,
+) -> Result<(String, String, String), String> {
+    let oauth = get_authorization_token(
+        client_id, None, redirect_uri, auth_code, Some(code_verifier),
+    ).map_err(|e| format!("Microsoft OAuth token exchange failed: {}", e))?;
+
+    let xbox = authenticate_with_xbl(&oauth.access_token)
+        .map_err(|e| format!("Xbox Live authentication failed: {}", e))?;
+    let user_hash = xbox.display_claims.xui.first()
+        .map(|claim| claim.uhs.as_str())
+        .ok_or_else(|| "Xbox Live did not return a user hash.".to_string())?;
+
+    let xsts = authenticate_with_xsts(&xbox.token)
+        .map_err(|e| format!("Xbox security-token authorization failed: {}", e))?;
+
+    let request_body = serde_json::json!({
+        "identityToken": format!("XBL3.0 x={};{}", user_hash, xsts.token),
+    });
+    let response = ureq::post("https://api.minecraftservices.com/authentication/login_with_xbox")
+        .set("Content-Type", "application/json")
+        .set("Accept", "application/json")
+        .set("User-Agent", "SwiftLauncher")
+        .send_string(&request_body.to_string());
+
+    let response_text = match response {
+        Ok(response) => response.into_string()
+            .map_err(|e| format!("Could not read Minecraft Services response: {}", e))?,
+        Err(ureq::Error::Status(status, response)) => {
+            let body = response.into_string().unwrap_or_default();
+            return Err(format!(
+                "Minecraft Services rejected the Xbox token (HTTP {}). {}",
+                status,
+                summarize_service_error(&body),
+            ));
+        }
+        Err(error) => return Err(format!("Could not contact Minecraft Services: {}", error)),
+    };
+
+    let payload: serde_json::Value = serde_json::from_str(&response_text)
+        .map_err(|e| format!("Minecraft Services returned invalid JSON: {}", e))?;
+    let minecraft_token = payload.get("access_token")
+        .and_then(serde_json::Value::as_str)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| format!(
+            "Minecraft Services response did not contain an access token. {}",
+            summarize_service_error(&response_text),
+        ))?;
+
+    let profile = get_profile(minecraft_token)
+        .map_err(|e| format!("Minecraft profile lookup failed: {}", e))?;
+    if profile.error.as_deref() == Some("NOT_FOUND") {
+        return Err("This Microsoft account does not have a Minecraft Java profile. Sign in with the account that owns Minecraft: Java Edition.".into());
+    }
+
+    Ok((profile.name, profile.id, minecraft_token.to_string()))
+}
+
+/// Extracts only non-secret diagnostic fields; never displays tokens or request data.
+fn summarize_service_error(body: &str) -> String {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
+        let text: String = body.chars().filter(|c| !c.is_control()).take(220).collect();
+        return if text.is_empty() { "The service did not provide an error description.".into() } else { text };
+    };
+    let mut details = Vec::new();
+    for key in ["error", "errorMessage", "error_description", "errorType", "developerMessage", "message"] {
+        if let Some(value) = value.get(key).and_then(serde_json::Value::as_str) {
+            if !value.trim().is_empty() && !details.iter().any(|item: &String| item == value) {
+                details.push(value.chars().take(160).collect::<String>());
+            }
+        }
+    }
+    if details.is_empty() {
+        "The service returned an error response without a recognized description.".into()
+    } else {
+        details.join(" — ")
+    }
 }
 
 fn parse_callback_target(target: &str, expected_state: &str) -> Result<String, String> {
