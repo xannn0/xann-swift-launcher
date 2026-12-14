@@ -1829,9 +1829,24 @@ fn main() -> eframe::Result {
         return Ok(());
     }
 
+    use base64::Engine as _;
+    let icon_bytes = base64::engine::general_purpose::STANDARD
+        .decode(include_str!("../assets/swift-icon.png.b64").trim())
+        .expect("embedded Swift Launcher icon is valid base64");
+    let icon_image = image::load_from_memory(&icon_bytes)
+        .expect("embedded Swift Launcher icon is a valid image")
+        .to_rgba8();
+    let (icon_width, icon_height) = icon_image.dimensions();
+    let window_icon = egui::IconData {
+        rgba: icon_image.into_raw(),
+        width: icon_width,
+        height: icon_height,
+    };
+
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Swift Launcher")
+            .with_icon(std::sync::Arc::new(window_icon))
             .with_inner_size([1280.0, 720.0])
             .with_min_inner_size([900.0, 560.0]),
         ..Default::default()
