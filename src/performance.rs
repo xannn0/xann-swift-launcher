@@ -79,7 +79,7 @@ pub fn detect_memory() -> Option<MemoryInfo> {
         };
         let total_kib = value_kib("MemTotal:")?;
         let available_kib = value_kib("MemAvailable:")
-            .or_else(|| Some(value_kib("MemFree")? + value_kib("Buffers")? + value_kib("Cached")?))?;
+            .or_else(|| Some(value_kib("MemFree:")? + value_kib("Buffers:")? + value_kib("Cached:")?))?;
         if total_kib == 0 {
             return None;
         }
