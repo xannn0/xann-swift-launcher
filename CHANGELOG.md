@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.9.0
+
+- Added hardware-aware performance recommendations using detected CPU, memory, and GPU information.
+- Added conservative, hardware-aware Minecraft RAM allocation and a JVM argument preview.
+- Added an optional FPS graphics profile with lighter settings for older GPUs, including a legacy-GPU profile.
+- Added a safe video-options update flow that preserves the existing Minecraft options and creates a one-time backup before applying the profile.
+- Kept performance changes opt-in and preserved manual RAM and graphics controls.
+- Preserved the existing purple animated interface, Microsoft sign-in flow, profiles, Fabric support, and Modrinth downloads.
+
 ## 1.8.0
 
 - Restored Claude's purple animated launcher interface, including the sidebar, profile cards, and Explore Content experience.

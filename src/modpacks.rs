@@ -234,12 +234,13 @@ pub fn install(net: &Net, cfg: &Config, mc_dir: &Path, slug: &str, title: &str, 
     Ok(installed)
 }
 
-/// Launches an installed modpack with an isolated game directory and local offline identity.
-pub fn launch_offline(mc_dir: &Path, pack: &InstalledModpack, username: &str, ram: u32) -> Res<std::process::Child> {
+/// Launches an installed modpack with an isolated game directory, using the signed-in Microsoft
+/// account if there is one and a local offline identity otherwise.
+pub fn launch(mc_dir: &Path, pack: &InstalledModpack, username: &str, microsoft: Option<&crate::auth::MicrosoftAccount>, ram: u32) -> Res<std::process::Child> {
     use mc_launcher_core::prelude::{Account, LaunchOptions, Launcher};
     let valid = (3..=16).contains(&username.len())
         && username.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
-    if !valid { return Err("Offline username must be 3-16 characters and use only letters, numbers, or underscores.".into()); }
+    if microsoft.is_none() && !valid { return Err("Offline username must be 3-16 characters and use only letters, numbers, or underscores.".into()); }
     let instance = mc_dir.join("instances").join(format!("{}-{}", pack.slug, pack.minecraft_version.replace('.', "-")));
     let launcher = Launcher::new(mc_dir);
     let version = launcher.load_version(&pack.version_id)
@@ -250,7 +251,10 @@ pub fn launch_offline(mc_dir: &Path, pack: &InstalledModpack, username: &str, ra
     let mut command = launcher.build_launch_command_from_version(
         &version,
         LaunchOptions {
-            account: Account::offline(username),
+            account: match microsoft {
+                Some(a) => Account::Microsoft { username: a.username.clone(), uuid: a.uuid.clone(), access_token: a.access_token.clone() },
+                None => Account::offline(username),
+            },
             java_executable: Some(java),
             game_directory: Some(instance.clone()),
             ..Default::default()
@@ -272,6 +276,7 @@ pub fn launch_offline(mc_dir: &Path, pack: &InstalledModpack, username: &str, ra
         use std::os::windows::process::CommandExt;
         child.creation_flags(0x0800_0000);
     }
+    crate::prefer_dedicated_gpu(child.get_program());
     child.spawn().map_err(|e| format!("Could not start modpack: {}", e))
 }
 

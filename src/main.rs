@@ -18,7 +18,7 @@ mod design;
 const ACCENT: Color32 = Color32::from_rgb(112, 78, 236);
 const WARN: Color32 = Color32::from_rgb(245, 190, 96);
 const BAD: Color32 = Color32::from_rgb(242, 96, 124);
-const MUTED: Color32 = Color32::from_rgb(169, 160, 198);
+const MUTED: Color32 = Color32::from_rgb(197, 191, 222);
 const TEXT: Color32 = Color32::from_rgb(247, 244, 255);
 const BG: Color32 = Color32::from_rgb(23, 21, 34);
 const SURFACE: Color32 = Color32::from_rgb(34, 31, 50);
@@ -60,6 +60,7 @@ enum Page {
     Home,
     Profiles,
     Mods,
+    Performance,
     Settings,
     About,
 }
@@ -116,12 +117,15 @@ struct App {
     art: Option<egui::TextureHandle>,
     ram: u32,
     recommended_ram: u32,
+    memory: Option<performance::MemoryInfo>,
+    hardware: performance::Hardware,
     mods: Vec<ModChoice>,
     busy: Option<Task>,
     game_process: Option<Child>,
     progress: f32,
     log: Vec<String>,
     last_error: Option<String>,
+    fps_profile_note: Option<(bool, String)>,
     status: Option<Status>,
     confirm_remove: bool,
     confirm_stop: bool,
@@ -179,7 +183,10 @@ impl App {
         cc.egui_ctx.set_zoom_factor(settings.ui_scale);
         let (tx, rx) = channel();
         let mc_dir = minecraft_dir();
-        let recommended_ram = recommended_ram_gb(total_ram_gb());
+        let hardware = performance::detect_hardware();
+        let memory = hardware.memory;
+        let recommended_ram = if settings.tier_tuning { hardware.recommended_ram_gb() }
+            else { memory.map(performance::recommended_ram_gb).unwrap_or_else(|| recommended_ram_gb(total_ram_gb())) };
 
         // What happened to the last update attempt?
         let args: Vec<String> = std::env::args().collect();
@@ -210,12 +217,15 @@ impl App {
             art: None,
             ram: settings.ram_gb.unwrap_or(recommended_ram),
             recommended_ram,
+            memory,
+            hardware,
             mods: MODS.iter().map(|m| ModChoice { slug: m.0, label: m.1, about: m.2, on: true }).collect(),
             busy: None,
             game_process: None,
             progress: 0.0,
             log: Vec::new(),
             last_error: None,
+            fps_profile_note: None,
             confirm_remove: false,
             confirm_stop: false,
             confirm_pack_remove: None,
@@ -383,7 +393,19 @@ impl App {
         });
     }
 
+    /// Refreshes live memory data. Automatic mode follows the current available RAM.
+    fn refresh_performance(&mut self) {
+        self.hardware = performance::detect_hardware();
+        self.memory = self.hardware.memory;
+        self.recommended_ram = if self.settings.tier_tuning { self.hardware.recommended_ram_gb() }
+            else { self.memory.map(performance::recommended_ram_gb).unwrap_or_else(|| recommended_ram_gb(total_ram_gb())) };
+        if self.settings.ram_gb.is_none() {
+            self.ram = self.recommended_ram;
+        }
+    }
+
     fn start_install(&mut self) {
+        self.refresh_performance();
         let version = self.selected.clone();
         if version.is_empty() || self.busy.is_some() {
             return;
@@ -487,6 +509,7 @@ impl App {
     }
 
     fn start_launch(&mut self) {
+        self.refresh_performance();
         if let Some(pack) = self.active_pack() {
             self.start_modpack_launch(pack);
             return;
@@ -813,6 +836,7 @@ fn setup_style(ctx: &egui::Context) {
     v.selection.bg_fill = ACCENT.linear_multiply(0.38);
     v.hyperlink_color = ACCENT;
     v.widgets.noninteractive.bg_fill = Color32::from_rgb(22, 17, 39);
+    v.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0, Color32::from_rgb(214, 210, 232));
     v.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, Color32::from_rgb(60, 47, 91));
     v.widgets.inactive.bg_fill = Color32::from_rgb(34, 26, 57);
     v.widgets.inactive.fg_stroke = egui::Stroke::new(1.0, TEXT);
@@ -826,6 +850,17 @@ fn setup_style(ctx: &egui::Context) {
     v.window_corner_radius = 16.into();
     ctx.set_visuals(v);
     ctx.global_style_mut(|s| {
+        // egui's defaults (13 pt body, 9 pt small) are too small to read comfortably.
+        use egui::{FontId, TextStyle};
+        for (style, font) in [
+            (TextStyle::Small, FontId::proportional(15.0)),
+            (TextStyle::Body, FontId::proportional(16.5)),
+            (TextStyle::Button, FontId::proportional(16.5)),
+            (TextStyle::Heading, FontId::proportional(22.0)),
+            (TextStyle::Monospace, FontId::monospace(13.5)),
+        ] {
+            s.text_styles.insert(style, font);
+        }
         s.spacing.item_spacing = egui::vec2(14.0, 12.0);
         s.spacing.button_padding = egui::vec2(17.0, 10.0);
         s.spacing.interact_size.y = 34.0;
@@ -842,7 +877,7 @@ fn card<R>(ui: &mut egui::Ui, title: Option<&str>, add: impl FnOnce(&mut egui::U
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             if let Some(t) = title {
-                ui.label(RichText::new(t.to_uppercase()).size(11.0).color(MUTED));
+                ui.label(RichText::new(t.to_uppercase()).size(14.5).color(MUTED));
             }
             add(ui)
         })
@@ -869,7 +904,7 @@ fn tab(ui: &mut egui::Ui, text: &str, selected: bool, badge: bool) -> bool {
 }
 
 fn primary_button(text: &str) -> egui::Button<'static> {
-    egui::Button::new(RichText::new(text.to_string()).size(15.0).strong().color(TEXT)).fill(ACCENT).corner_radius(8)
+    egui::Button::new(RichText::new(text.to_string()).size(16.5).strong().color(TEXT)).fill(ACCENT).corner_radius(8)
 }
 
 fn open_path(path: &PathBuf) {
@@ -974,7 +1009,7 @@ impl App {
                             .strong()
                             .color(ACCENT));
                         ui.label(RichText::new("A new version is ready to download.")
-                            .size(12.0)
+                            .size(13.5)
                             .color(MUTED));
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1097,7 +1132,9 @@ impl App {
                 ui.horizontal_wrapped(|ui| {
                     ui.label("Memory");
                     ui.spacing_mut().slider_width = (ui.available_width() - 130.0).clamp(70.0, 220.0);
-                    ui.add(egui::Slider::new(&mut self.ram, 2..=8).suffix(" GB"));
+                    if ui.add(egui::Slider::new(&mut self.ram, 2..=8).suffix(" GB")).changed() {
+                        self.settings.ram_gb = Some(self.ram);
+                    }
                     ui.label(RichText::new(format!("recommended {}", self.recommended_ram)).color(MUTED).small());
                 });
                 ui.separator();
@@ -1135,7 +1172,7 @@ impl App {
                         } else {
                             Color32::from_rgb(200, 204, 212)
                         };
-                        ui.label(RichText::new(line).monospace().size(11.5).color(color));
+                        ui.label(RichText::new(line).monospace().size(13.0).color(color));
                     }
                 });
             });
@@ -1164,7 +1201,7 @@ impl App {
 
     fn mods_page(&mut self, ui: &mut egui::Ui) {
         ui.add_space(4.0);
-        ui.label(RichText::new("DOWNLOAD CENTER").size(11.0).strong().color(ACCENT));
+        ui.label(RichText::new("DOWNLOAD CENTER").size(14.0).strong().color(Color32::from_rgb(188, 168, 255)));
         ui.label(RichText::new("Your Minecraft library").size(30.0).strong().color(TEXT));
         ui.label(RichText::new("Discover mods, resource packs, and complete modpacks for your selected game version.").color(MUTED).small());
         ui.add_space(10.0);
@@ -1253,19 +1290,19 @@ impl App {
                     project_icon(ui, icon, &h.title, 52.0);
                     ui.vertical(|ui| {
                         ui.set_max_width((ui.available_width() - 110.0).max(100.0));
-                        ui.label(RichText::new(&h.title).size(15.0).color(TEXT));
-                        ui.label(RichText::new(format!("by {}  -  {} downloads", h.author, human_count(h.downloads))).color(MUTED).small());
+                        ui.label(RichText::new(&h.title).size(19.0).strong().color(TEXT));
+                        ui.label(RichText::new(format!("by {}  -  {} downloads", h.author, human_count(h.downloads))).color(MUTED).size(15.0));
                         let d: String = h.description.chars().take(150).collect();
-                        ui.label(RichText::new(d).color(Color32::from_rgb(190, 194, 204)).small());
+                        ui.label(RichText::new(d).color(Color32::from_rgb(224, 227, 238)).size(16.5));
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let mine = self.extras.iter().find(|e| e.slug == h.slug);
                         if busy.as_deref() == Some(h.slug.as_str()) {
                             ui.spinner();
                         } else if builtin.contains(&h.slug.as_str()) {
-                            ui.label(RichText::new("In Swift").color(ACCENT).small());
+                            ui.label(RichText::new("In Swift").color(Color32::from_rgb(188, 168, 255)).size(15.0));
                         } else if mine.is_some() {
-                            ui.label(RichText::new("Installed").color(ACCENT).small());
+                            ui.label(RichText::new("Installed").color(Color32::from_rgb(188, 168, 255)).size(15.0));
                         } else if ui.add_enabled(busy.is_none(), egui::Button::new(RichText::new("Install").strong().color(TEXT)).fill(ACCENT)).clicked() {
                             install = Some((h.slug.clone(), h.title.clone()));
                         }
@@ -1354,13 +1391,14 @@ impl App {
             self.select_pack(Some(Self::pack_key(&pack)));
         }
         let username = self.offline_username.clone();
+        let account = self.microsoft_account.clone();
         let ram = self.ram;
         self.remember_choices();
         let mc_dir = self.mc_dir.clone();
         self.begin(Task::Launch);
         let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
         thread::spawn(move || {
-            let result = modpacks::launch_offline(&mc_dir, &pack, &username, ram);
+            let result = modpacks::launch(&mc_dir, &pack, &username, account.as_ref(), ram);
             let _ = tx.send(Msg::Launched(result));
             ctx.request_repaint();
         });
@@ -1437,13 +1475,13 @@ impl App {
                     project_icon(ui, self.mod_icons.get(&pack.slug), &pack.title, 52.0);
                     ui.vertical(|ui| {
                         ui.set_max_width((ui.available_width() - 110.0).max(100.0));
-                        ui.label(RichText::new(&pack.title).size(15.0).color(TEXT));
+                        ui.label(RichText::new(&pack.title).size(16.5).color(TEXT));
                         ui.label(RichText::new(format!("by {} · {} downloads", pack.author, human_count(pack.downloads))).color(MUTED).small());
                         ui.label(RichText::new(pack.description.chars().take(140).collect::<String>()).color(MUTED).small());
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if self.modpack_busy.as_deref() == Some(pack.slug.as_str()) { ui.spinner(); }
-                        else if self.modpack_installed.iter().any(|p| p.slug == pack.slug) { ui.label(RichText::new("Installed").color(ACCENT).small()); }
+                        else if self.modpack_installed.iter().any(|p| p.slug == pack.slug) { ui.label(RichText::new("Installed").color(Color32::from_rgb(188, 168, 255)).size(15.0)); }
                         else if ui.add_enabled(self.modpack_busy.is_none(), egui::Button::new("Install").fill(ACCENT).corner_radius(8)).clicked() { install = Some((pack.slug.clone(), pack.title.clone())); }
                     });
                 });
@@ -1549,13 +1587,13 @@ impl App {
                     project_icon(ui, self.mod_icons.get(&pack.slug), &pack.title, 52.0);
                     ui.vertical(|ui| {
                         ui.set_max_width((ui.available_width() - 110.0).max(100.0));
-                        ui.label(RichText::new(&pack.title).size(15.0).color(TEXT));
+                        ui.label(RichText::new(&pack.title).size(16.5).color(TEXT));
                         ui.label(RichText::new(format!("by {} · {} downloads", pack.author, human_count(pack.downloads))).color(MUTED).small());
                         ui.label(RichText::new(pack.description.chars().take(140).collect::<String>()).color(MUTED).small());
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if self.resource_busy.as_deref() == Some(pack.slug.as_str()) { ui.spinner(); }
-                        else if self.resource_installed.iter().any(|p| p.slug == pack.slug) { ui.label(RichText::new("Installed").color(ACCENT).small()); }
+                        else if self.resource_installed.iter().any(|p| p.slug == pack.slug) { ui.label(RichText::new("Installed").color(Color32::from_rgb(188, 168, 255)).size(15.0)); }
                         else if ui.add_enabled(self.resource_busy.is_none(), egui::Button::new("Install").fill(ACCENT).corner_radius(8)).clicked() {
                             install = Some((pack.slug.clone(), pack.title.clone()));
                         }
@@ -1567,6 +1605,137 @@ impl App {
         else if self.resource_hits.is_empty() && self.resource_error.is_none() { ui.label(RichText::new("No resource packs found yet.").color(MUTED)); }
         else if (self.resource_hits.len() as u32) < self.resource_total && ui.button("Show more").clicked() { self.start_resource_search(false); }
         if let Some((slug, title)) = install { self.start_resource_install(slug, title); }
+    }
+
+    fn performance_page(&mut self, ui: &mut egui::Ui) {
+        ui.label(RichText::new("Performance Engine").size(26.0).strong().color(TEXT));
+        ui.label(RichText::new("Hardware-aware memory and Java tuning for your Minecraft session.").color(MUTED));
+        ui.add_space(8.0);
+
+        let memory = self.memory;
+        let hardware = self.hardware.clone();
+        let mut refresh = false;
+        card(ui, Some("Hardware detection"), |ui| {
+            egui::Grid::new("performance-hardware").num_columns(2).spacing([28.0, 8.0]).show(ui, |ui| {
+                ui.label(RichText::new("Processor").color(MUTED));
+                ui.label(RichText::new(&hardware.cpu_name).strong().color(TEXT));
+                ui.end_row();
+
+                ui.label(RichText::new("Logical CPU threads").color(MUTED));
+                ui.label(RichText::new(hardware.logical_threads.to_string()).strong().color(TEXT));
+                ui.end_row();
+
+                ui.label(RichText::new("Graphics processor").color(MUTED));
+                ui.label(RichText::new(hardware.gpu_summary()).strong().color(TEXT));
+                ui.end_row();
+
+                ui.label(RichText::new("Hardware tier").color(MUTED));
+                ui.label(RichText::new(hardware.tier.label()).strong().color(ACCENT));
+                ui.end_row();
+
+                ui.label(RichText::new("Installed system RAM").color(MUTED));
+                ui.label(RichText::new(memory.map(|m| format!("{:.1} GB", m.total_gb()))
+                    .unwrap_or_else(|| "Unavailable".into())).strong().color(TEXT));
+                ui.end_row();
+
+                ui.label(RichText::new("Currently available RAM").color(MUTED));
+                ui.label(RichText::new(memory.map(|m| format!("{:.1} GB", m.available_gb()))
+                    .unwrap_or_else(|| "Unavailable".into())).strong().color(TEXT));
+                ui.end_row();
+
+                ui.label(RichText::new("Recommended Minecraft RAM").color(MUTED));
+                ui.label(RichText::new(format!("{} GB", self.recommended_ram)).strong().color(ACCENT));
+                ui.end_row();
+            });
+            ui.add_space(6.0);
+            if ui.button("Refresh hardware detection").clicked() {
+                refresh = true;
+            }
+            if memory.map_or(false, |m| m.available_gb() < 2.5) {
+                ui.label(RichText::new("Available memory is low. Close other apps before launching Minecraft.").color(WARN));
+            }
+        });
+        if refresh {
+            self.refresh_performance();
+        }
+
+        let mut auto = self.settings.ram_gb.is_none();
+        let mut ram_value = self.ram;
+        let mut auto_changed = false;
+        let mut ram_changed = false;
+        let mut reset = false;
+        let mut tier_tuning = self.settings.tier_tuning;
+        let mut tier_changed = false;
+        let mut jvm_preview = performance::jvm_arguments(self.ram).join("\n");
+        let recommended = self.recommended_ram;
+        card(ui, Some("Memory and JVM"), |ui| {
+            if ui.checkbox(&mut tier_tuning, "Use CPU/GPU hardware tier for recommendations").changed() {
+                tier_changed = true;
+            }
+            if ui.checkbox(&mut auto, "Automatically recommend RAM using available memory").changed() {
+                auto_changed = true;
+            }
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Minecraft memory allocation");
+                if ui.add_enabled(!auto, egui::Slider::new(&mut ram_value, 2..=8).suffix(" GB").fixed_decimals(0)).changed() {
+                    ram_changed = true;
+                }
+            });
+            ui.label(RichText::new(format!("Current allocation: {} GB  ·  Recommended: {} GB",
+                if auto { recommended } else { ram_value }, recommended)).color(MUTED));
+            if ui.button("Use recommended allocation").clicked() {
+                reset = true;
+            }
+            ui.separator();
+            ui.label(RichText::new("Generated JVM arguments").strong().color(TEXT));
+            ui.add(egui::TextEdit::multiline(&mut jvm_preview)
+                .desired_rows(4)
+                .code_editor()
+                .interactive(false));
+        });
+
+        self.ram = ram_value.clamp(2, 8);
+        if tier_changed {
+            self.settings.tier_tuning = tier_tuning;
+            self.settings.ram_gb = None;
+            self.refresh_performance();
+            let _ = settings::save(&self.settings);
+        } else if reset || (auto_changed && auto) {
+            self.settings.ram_gb = None;
+            self.refresh_performance();
+            let _ = settings::save(&self.settings);
+        } else if auto_changed || ram_changed {
+            self.settings.ram_gb = Some(self.ram);
+            let _ = settings::save(&self.settings);
+        }
+        let class = performance::graphics_class(&self.hardware);
+        let game_running = self.game_process.is_some();
+        let mut apply_fps = false;
+        let fps_note = self.fps_profile_note.clone();
+        card(ui, Some("FPS graphics profile"), |ui| {
+            ui.label(format!("Detected class: {}. Lowers render distance, particles, shadows and smooth lighting to cut GPU work.", class.label()));
+            ui.label(RichText::new("Your other settings (FOV, keybinds, max FPS, v-sync) are kept, and options.txt is backed up first.").color(MUTED));
+            if ui.add_enabled(!game_running, egui::Button::new("Apply FPS graphics profile")).clicked() {
+                apply_fps = true;
+            }
+            if game_running {
+                ui.label(RichText::new("Close Minecraft first; it rewrites these settings when it exits.").color(WARN));
+            }
+            if let Some((good, text)) = &fps_note {
+                ui.label(RichText::new(text).color(if *good { ACCENT } else { WARN }));
+            }
+        });
+        if apply_fps {
+            let result = apply_video_options(&game_dir(&self.mc_dir), &performance::fps_graphics_options(class));
+            self.fps_profile_note = Some(match result {
+                Ok(n) => (true, format!("Applied {} video settings.", n)),
+                Err(e) => (false, e),
+            });
+        }
+        card(ui, Some("What this changes"), |ui| {
+            ui.label("Swift selects a sensible Java heap size and applies a small set of broadly compatible G1 garbage-collector options.");
+            ui.label(RichText::new("JVM tuning can help memory behavior and reduce avoidable pauses, but it cannot guarantee 300+ FPS. Frame rate depends heavily on the CPU, GPU, resolution, render distance, world, and installed mods.").color(MUTED));
+        });
     }
 
     fn settings_page(&mut self, ui: &mut egui::Ui) {
@@ -1705,7 +1874,7 @@ impl App {
                 if r.is_newer_than(&current) && !r.notes.is_empty() {
                     egui::CollapsingHeader::new(format!("What's new in v{}", r.version)).default_open(true).show(ui, |ui| {
                         egui::ScrollArea::vertical().max_height(150.0).auto_shrink([false, true]).show(ui, |ui| {
-                            ui.label(RichText::new(update::plain_notes(&r.notes)).color(Color32::from_rgb(200, 204, 212)).size(12.5));
+                            ui.label(RichText::new(update::plain_notes(&r.notes)).color(Color32::from_rgb(200, 204, 212)).size(14.0));
                         });
                     });
                 }
@@ -1808,6 +1977,7 @@ impl eframe::App for App {
                         Page::Home => {}
                         Page::Profiles => self.profiles_page(ui),
                         Page::Mods => self.mods_page(ui),
+                        Page::Performance => self.performance_page(ui),
                         Page::Settings => self.settings_page(ui),
                         Page::About => self.about_page(ui),
                     }
@@ -1829,9 +1999,24 @@ fn main() -> eframe::Result {
         return Ok(());
     }
 
+    use base64::Engine as _;
+    let icon_bytes = base64::engine::general_purpose::STANDARD
+        .decode(include_str!("../assets/swift-icon.png.b64").trim())
+        .expect("embedded Swift Launcher icon is valid base64");
+    let icon_image = image::load_from_memory(&icon_bytes)
+        .expect("embedded Swift Launcher icon is a valid image")
+        .to_rgba8();
+    let (icon_width, icon_height) = icon_image.dimensions();
+    let window_icon = egui::IconData {
+        rgba: icon_image.into_raw(),
+        width: icon_width,
+        height: icon_height,
+    };
+
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Swift Launcher")
+            .with_icon(std::sync::Arc::new(window_icon))
             .with_inner_size([1280.0, 720.0])
             .with_min_inner_size([900.0, 560.0]),
         ..Default::default()

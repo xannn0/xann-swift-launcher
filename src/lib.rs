@@ -13,6 +13,7 @@
 pub mod auth;
 pub mod mods;
 pub mod modpacks;
+pub mod performance;
 pub mod resource_packs;
 pub mod settings;
 pub mod update;
@@ -159,87 +160,24 @@ fn home_dir() -> Option<PathBuf> {
     env::var_os("HOME").or_else(|| env::var_os("USERPROFILE")).map(PathBuf::from)
 }
 
-/// Total RAM in GB; falls back to 8 if it cannot be read.
+/// Total physical RAM in GB; keeps the legacy API used by the CLI.
 pub fn total_ram_gb() -> f64 {
-    #[cfg(target_os = "linux")]
-    {
-        if let Ok(s) = fs::read_to_string("/proc/meminfo") {
-            for line in s.lines() {
-                if let Some(rest) = line.strip_prefix("MemTotal:") {
-                    if let Some(kb) = rest.split_whitespace().next().and_then(|v| v.parse::<f64>().ok()) {
-                        return kb / 1024.0 / 1024.0;
-                    }
-                }
-            }
-        }
-    }
-    #[cfg(target_os = "macos")]
-    {
-        if let Ok(o) = std::process::Command::new("sysctl").args(["-n", "hw.memsize"]).output() {
-            if let Ok(b) = String::from_utf8_lossy(&o.stdout).trim().parse::<f64>() {
-                return b / 1024.0 / 1024.0 / 1024.0;
-            }
-        }
-    }
-    #[cfg(target_os = "windows")]
-    {
-        #[repr(C)]
-        struct MemoryStatusEx {
-            length: u32,
-            load: u32,
-            total_phys: u64,
-            avail_phys: u64,
-            total_page: u64,
-            avail_page: u64,
-            total_virtual: u64,
-            avail_virtual: u64,
-            avail_ext: u64,
-        }
-        #[link(name = "kernel32")]
-        extern "system" {
-            fn GlobalMemoryStatusEx(buf: *mut MemoryStatusEx) -> i32;
-        }
-        let mut st = MemoryStatusEx {
-            length: std::mem::size_of::<MemoryStatusEx>() as u32,
-            load: 0,
-            total_phys: 0,
-            avail_phys: 0,
-            total_page: 0,
-            avail_page: 0,
-            total_virtual: 0,
-            avail_virtual: 0,
-            avail_ext: 0,
-        };
-        // SAFETY: st is a correctly sized, initialised MEMORYSTATUSEX with `length` set.
-        if unsafe { GlobalMemoryStatusEx(&mut st) } != 0 {
-            return st.total_phys as f64 / 1024.0 / 1024.0 / 1024.0;
-        }
-    }
-    8.0
+    performance::detect_memory().map(|m| m.total_gb()).unwrap_or(8.0)
 }
 
-/// More RAM does not mean more FPS: oversized heaps cause longer GC pauses.
+/// Baseline recommendation when only total RAM is known.
 pub fn recommended_ram_gb(total: f64) -> u32 {
-    if total >= 16.0 {
-        4
-    } else if total >= 8.0 {
-        3
-    } else {
-        2
-    }
+    performance::baseline_ram_gb(total)
 }
 
 fn java_args(ram: u32) -> String {
-    format!(
-        "-Xmx{r}G -Xms{r}G -XX:+UnlockExperimentalVMOptions -XX:+UseG1GC -XX:G1NewSizePercent=20 \
-         -XX:G1ReservePercent=20 -XX:MaxGCPauseMillis=50 -XX:G1HeapRegionSize=32M \
-         -XX:+ParallelRefProcEnabled -XX:+DisableExplicitGC",
-        r = ram
-    )
+    performance::jvm_arguments(ram.clamp(2, 8)).join(" ")
 }
 
-/// Puts Swift's memory and GC flags ahead of the profile's own JVM arguments and main class.
+/// Adds conservative Swift JVM flags and removes existing heap-size flags so there is
+/// exactly one effective Xms/Xmx pair. Other Minecraft/loader arguments are preserved.
 pub(crate) fn add_java_args(args: &mut Vec<String>, ram: u32) {
+    args.retain(|arg| !arg.starts_with("-Xms") && !arg.starts_with("-Xmx"));
     args.splice(0..0, java_args(ram).split_whitespace().map(String::from));
 }
 
@@ -679,6 +617,37 @@ fn write_fps_options(game_dir: &Path, log: &dyn Fn(&str)) -> Res<()> {
     Ok(())
 }
 
+/// Merges `settings` into `options.txt`: listed keys are replaced or added, every other line is kept
+/// as-is. The original is copied once to `options.txt.swift-backup`. Returns how many keys were set.
+/// Minecraft rewrites this file on exit, so call it only while the game is closed.
+pub fn apply_video_options(game_dir: &Path, settings: &[(&str, &str)]) -> Res<usize> {
+    let path = game_dir.join("options.txt");
+    let existing = fs::read_to_string(&path).unwrap_or_default();
+    if path.exists() {
+        let backup = game_dir.join(format!("options.txt{}", BACKUP_SUFFIX));
+        if !backup.exists() {
+            fs::copy(&path, &backup).map_err(|e| format!("Could not back up options.txt: {}", e))?;
+        }
+    }
+    let mut done: HashSet<&str> = HashSet::new();
+    let mut text = String::with_capacity(existing.len() + 128);
+    for line in existing.lines() {
+        let key = line.split(':').next().unwrap_or("");
+        match settings.iter().find(|(k, _)| *k == key) {
+            Some((k, v)) => { if done.insert(k) { let _ = writeln!(text, "{}:{}", k, v); } }
+            None => { let _ = writeln!(text, "{}", line); }
+        }
+    }
+    for (k, v) in settings {
+        if done.insert(k) { let _ = writeln!(text, "{}:{}", k, v); }
+    }
+    fs::create_dir_all(game_dir).map_err(|e| e.to_string())?;
+    let tmp = game_dir.join("options.txt.swift-tmp");
+    fs::write(&tmp, text).map_err(|e| format!("Could not write video settings: {}", e))?;
+    fs::rename(&tmp, &path).map_err(|e| format!("Could not save video settings: {}", e))?;
+    Ok(settings.len())
+}
+
 fn add_launcher_profile(_mc_dir: &Path, version_id: &str, game_dir: &Path, ram: u32, java_major: u32, log: &dyn Fn(&str)) -> Res<()> {
     // Swift keeps its own profile metadata and never edits or depends on the official launcher's files.
     write_json_atomic(&game_dir.join("swift_profile.json"), &json!({
@@ -720,7 +689,7 @@ pub fn install(net: &Net, cfg: &Config, opt: &Options, log: &dyn Fn(&str), progr
             supported_versions(net, cfg)?.into_iter().next().ok_or("Could not find a supported Minecraft version.")?
         }
     };
-    let ram = opt.ram.unwrap_or_else(|| recommended_ram_gb(total_ram_gb())).clamp(2, 8);
+    let ram = opt.ram.unwrap_or_else(performance::default_ram_gb).clamp(2, 8);
     let mut slugs: Vec<String> = opt.mods.iter().filter(|m| m.as_str() != CORE_MOD).cloned().collect();
     slugs.insert(0, CORE_MOD.to_string());
     let previous = game_dir(mc_dir);
@@ -816,6 +785,7 @@ pub fn launch_offline(mc_dir: &Path, username: &str, ram: u32) -> Res<std::proce
         use std::os::windows::process::CommandExt;
         child.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
+    prefer_dedicated_gpu(child.get_program());
     child.spawn()
         .map_err(|e| format!("Could not start Java/Minecraft: {}. See {} for details.", e, launch_log.display()))
 }
@@ -865,8 +835,30 @@ pub fn launch_microsoft(mc_dir: &Path, username: &str, uuid: &str, access_token:
         use std::os::windows::process::CommandExt;
         child.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
+    prefer_dedicated_gpu(child.get_program());
     child.spawn()
         .map_err(|e| format!("Could not start Java/Minecraft: {}. See {} for details.", e, launch_log.display()))
+}
+
+/// Asks Windows to run this Java on the high-performance GPU (matters on laptops with two).
+/// A choice the player already made for this file is left alone, and failure never blocks launch.
+pub(crate) fn prefer_dedicated_gpu(java: &std::ffi::OsStr) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const KEY: &str = r"HKCU\Software\Microsoft\DirectX\UserGpuPreferences";
+        let reg = || {
+            let mut c = std::process::Command::new("reg");
+            c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+            c
+        };
+        if reg().args(["query", KEY, "/v"]).arg(java).output().map(|o| o.status.success()).unwrap_or(true) {
+            return;
+        }
+        let _ = reg().args(["add", KEY, "/v"]).arg(java).args(["/t", "REG_SZ", "/d", "GpuPreference=2;", "/f"]).output();
+    }
+    #[cfg(not(windows))]
+    let _ = java;
 }
 
 /// The folder of the Swift profile that is currently selected.
@@ -1017,7 +1009,7 @@ mod tests {
 
     #[test]
     fn ram_choice() {
-        assert_eq!(recommended_ram_gb(32.0), 4);
+        assert_eq!(recommended_ram_gb(32.0), 6);
         assert_eq!(recommended_ram_gb(8.0), 3);
         assert_eq!(recommended_ram_gb(4.0), 2);
     }
@@ -1031,8 +1023,8 @@ mod memory_tests {
     fn memory_flags_go_before_existing_arguments() {
         let mut args = vec![String::from("-cp"), String::from("game.jar")];
         add_java_args(&mut args, 6);
-        assert_eq!(args[0], "-Xmx6G");
-        assert_eq!(args[1], "-Xms6G");
+        assert_eq!(args[0], "-Xms512M");
+        assert_eq!(args[1], "-Xmx6G");
         assert_eq!(&args[args.len() - 2..], ["-cp", "game.jar"]);
     }
 }
@@ -1065,5 +1057,20 @@ mod profile_tests {
         assert_eq!(installed_status(&mc).unwrap().game_version, "1.21.1");
         assert!(select_swift_profile(&mc, "../elsewhere").is_err());
         fs::remove_dir_all(mc).ok();
+    }
+
+    #[test]
+    fn video_options_merge_keeps_other_lines_and_backs_up_once() {
+        let dir = env::temp_dir().join(format!("swift-opts-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("options.txt"), "fov:0.5\nrenderDistance:32\nmaxFps:144\n").unwrap();
+        apply_video_options(&dir, &[("renderDistance", "5"), ("particles", "2")]).unwrap();
+        let text = fs::read_to_string(dir.join("options.txt")).unwrap();
+        assert_eq!(text, "fov:0.5\nrenderDistance:5\nmaxFps:144\nparticles:2\n");
+        apply_video_options(&dir, &[("renderDistance", "6")]).unwrap();
+        let backup = fs::read_to_string(dir.join("options.txt.swift-backup")).unwrap();
+        assert!(backup.contains("renderDistance:32"));
+        fs::remove_dir_all(dir).ok();
     }
 }

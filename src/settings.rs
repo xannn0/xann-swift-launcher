@@ -16,13 +16,15 @@ pub struct Settings {
     pub player_name: String,
     /// Memory chosen by the user in GB; None means "use the recommended amount".
     pub ram_gb: Option<u32>,
+    /// Use CPU/GPU class as well as RAM when choosing the automatic heap size.
+    pub tier_tuning: bool,
     /// The selected modpack; None means the selected Swift profile.
     pub active_pack: Option<String>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { check_on_startup: true, ui_scale: 1.0, player_name: "Player".into(), ram_gb: None, active_pack: None }
+        Settings { check_on_startup: true, ui_scale: 1.0, player_name: "Player".into(), ram_gb: None, tier_tuning: true, active_pack: None }
     }
 }
 
@@ -69,6 +71,7 @@ pub fn load_from(path: &Path) -> Settings {
         }
         s.active_pack = v["active_pack"].as_str().map(String::from);
         s.ram_gb = v["ram_gb"].as_u64().map(|r| r.clamp(2, 8) as u32);
+        if let Some(enabled) = v["tier_tuning"].as_bool() { s.tier_tuning = enabled; }
     }
     s
 }
@@ -78,7 +81,7 @@ pub fn save_to(path: &Path, s: &Settings) -> Res<()> {
         fs::create_dir_all(dir).map_err(|e| format!("Could not create {}: {}", dir.display(), e))?;
     }
     let tmp = PathBuf::from(format!("{}.tmp", path.display()));
-    let text = serde_json::to_string_pretty(&json!({ "check_on_startup": s.check_on_startup, "ui_scale": s.ui_scale, "player_name": s.player_name, "ram_gb": s.ram_gb, "active_pack": s.active_pack })).map_err(|e| e.to_string())?;
+    let text = serde_json::to_string_pretty(&json!({ "check_on_startup": s.check_on_startup, "ui_scale": s.ui_scale, "player_name": s.player_name, "ram_gb": s.ram_gb, "tier_tuning": s.tier_tuning, "active_pack": s.active_pack })).map_err(|e| e.to_string())?;
     fs::write(&tmp, text).map_err(|e| format!("Could not save settings: {}", e))?;
     fs::rename(&tmp, path).map_err(|e| format!("Could not save settings: {}", e))
 }
@@ -107,7 +110,7 @@ mod tests {
     fn round_trip() {
         let d = temp("rt");
         let p = d.join("sub").join("settings.json");
-        save_to(&p, &Settings { check_on_startup: false, ui_scale: 0.9, player_name: "Alex".into(), ram_gb: Some(6), active_pack: Some("demo-1.21.1".into()) }).unwrap();
+        save_to(&p, &Settings { check_on_startup: false, ui_scale: 0.9, player_name: "Alex".into(), ram_gb: Some(6), active_pack: Some("demo-1.21.1".into()), tier_tuning: true }).unwrap();
         let l = load_from(&p);
         assert!(!l.check_on_startup && (l.ui_scale - 0.9).abs() < 1e-6);
         assert_eq!((l.player_name.as_str(), l.ram_gb), ("Alex", Some(6)));

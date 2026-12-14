@@ -13,9 +13,9 @@ const PANEL: Color32 = rgb(30, 28, 45);
 const CARD: Color32 = rgb(39, 36, 57);
 const CHIP: Color32 = rgb(44, 41, 62);
 const EDGE: Color32 = rgb(58, 54, 80);
-const SOFT: Color32 = rgb(178, 172, 205);
+const SOFT: Color32 = rgb(208, 204, 230);
 const PURPLE: Color32 = rgb(100, 66, 230);
-const LILAC: Color32 = rgb(150, 122, 235);
+const LILAC: Color32 = rgb(176, 153, 250);
 const GREEN: Color32 = rgb(62, 214, 112);
 
 pub fn install_fonts(ctx: &egui::Context) {
@@ -66,6 +66,17 @@ enum Icon {
     File,
 }
 
+/// Text is drawn a little larger than the reference design, and never below `MIN_TEXT` points,
+/// so it stays readable when the window scales the design down.
+const TEXT_BOOST: f32 = 1.15;
+const MIN_TEXT: f32 = 12.0;
+
+fn text_points(size: f32, k: f32) -> f32 {
+    // Headings are already large enough.
+    let boost = if size < 30.0 { TEXT_BOOST } else { 1.0 };
+    (size * k * boost).max(MIN_TEXT)
+}
+
 /// Maps design units onto the window.
 #[derive(Clone)]
 struct Canvas {
@@ -87,7 +98,7 @@ impl Canvas {
             Weight::Semi => FontFamily::Name("semibold".into()),
             Weight::Bold => FontFamily::Name("bold".into()),
         };
-        FontId::new(size * self.k, family)
+        FontId::new(text_points(size, self.k), family)
     }
     fn fill(&self, r: Rect, radius: f32, color: Color32) {
         self.p.rect_filled(r, radius * self.k, color);
@@ -290,8 +301,9 @@ impl App {
             Page::Home => 165.0,
             Page::Profiles => 240.0,
             Page::Mods => 310.0,
-            Page::Settings => 427.0,
-            Page::About => 489.0,
+            Page::Performance => 390.0,
+            Page::Settings => 470.0,
+            Page::About => 535.0,
         };
         let at = ui.ctx().animate_value_with_time(egui::Id::unique("nav-highlight"), target, SLIDE);
         let highlight = rgb(48, 41, 82);
@@ -301,8 +313,9 @@ impl App {
             (Page::Home, "Home", Icon::Home, 165.0),
             (Page::Profiles, "Profiles", Icon::Layers, 240.0),
             (Page::Mods, "Explore", Icon::Compass, 310.0),
-            (Page::Settings, "Settings", Icon::Gear, 427.0),
-            (Page::About, "About", Icon::Info, 489.0),
+            (Page::Performance, "Performance", Icon::Sun, 390.0),
+            (Page::Settings, "Settings", Icon::Gear, 470.0),
+            (Page::About, "About", Icon::Info, 535.0),
         ] {
             let selected = self.page == page;
             let r = c.rect(15.0, y - 34.0, 186.0, 68.0);
@@ -312,12 +325,12 @@ impl App {
             }
             let color = if selected { TEXT } else { SOFT };
             c.icon(icon, 58.0, y, 30.0, color, back);
-            c.text(93.0, y, name, 19.0, Weight::Semi, color);
+            c.text(84.0, y, name, 17.0, Weight::Semi, color);
             if page == Page::Settings && update {
                 c.p.circle_filled(c.pt(186.0, y), 5.0 * k, GREEN);
             }
         }
-        c.p.line_segment([c.pt(35.0, 369.0), c.pt(192.0, 369.0)], Stroke::new(1.0, EDGE));
+        c.p.line_segment([c.pt(35.0, 431.0), c.pt(192.0, 431.0)], Stroke::new(1.0, EDGE));
         c.text(36.0, h - 42.0, &format!("v{}", APP_VERSION), 16.0, Weight::Regular, SOFT);
     }
 
@@ -616,6 +629,7 @@ impl App {
             .hint_text(egui::RichText::new(hint).color(SOFT))
             .font(font)
             .frame(egui::Frame::NONE)
+            .margin(egui::Margin::ZERO)
             .align(egui::Align2::LEFT_CENTER);
         let response = ui.put(Rect::from_min_max(c.pt(699.0, 600.0), search.max - vec2(8.0, 2.0) * c.k), edit);
         if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
@@ -687,7 +701,7 @@ impl App {
             c.icon(icon, left + 11.0, 684.0, 23.0, TEXT, fill);
             c.text(left + 34.0, 684.0, name, 17.0, Weight::Semi, TEXT);
         }
-        let see_all = c.rect(w - 165.0, 669.0, 112.0, 30.0);
+        let see_all = c.rect(w - 190.0, 669.0, 132.0, 30.0);
         if hit(ui, c, "see-all", see_all, 6.0, Color32::TRANSPARENT).clicked() {
             self.page = Page::Mods;
         }
@@ -740,6 +754,8 @@ impl App {
             c.fill(r, 14.0, CARD);
             c.outline(r, 14.0, EDGE);
             hover_edge(ui, c, ("result", i), r, 14.0);
+            // The full description, for the ones the card has to cut short.
+            ui.interact(r, ui.scope_id().with(("about", i)), Sense::hover()).on_hover_text(&item.description);
             let tile = c.rect(x + 17.0, 747.0, 66.0, 66.0);
             match self.mod_icons.get(&item.slug) {
                 Some(t) => egui::Image::new((t.id(), tile.size())).corner_radius(10.0 * c.k).tint(Color32::WHITE.gamma_multiply(fade)).paint_at(ui, tile),
@@ -749,11 +765,11 @@ impl App {
                     c.p.text(tile.center(), Align2::CENTER_CENTER, initial, c.font(28.0, Weight::Bold), LILAC);
                 }
             }
-            c.para(x + 97.0, 746.0, &item.title, 18.0, Weight::Bold, TEXT, cw - 108.0, 1);
-            c.para(x + 97.0, 775.0, &item.description, 16.0, Weight::Regular, SOFT, cw - 108.0, 2);
+            c.para(x + 97.0, 746.0, &item.title, 21.0, Weight::Bold, TEXT, cw - 108.0, 1);
+            c.para(x + 97.0, 777.0, &item.description, 18.0, Weight::Regular, SOFT, cw - 108.0, 2);
             if let Some(count) = item.downloads {
                 c.icon(Icon::Download, x + 24.0, 854.0, 17.0, SOFT, CARD);
-                c.text(x + 36.0, 854.0, &human_count(count), 16.0, Weight::Regular, SOFT);
+                c.text(x + 36.0, 854.0, &human_count(count), 18.0, Weight::Regular, SOFT);
             }
             // Mods belong to Swift profiles, not to modpacks.
             let blocked = tab == DownloadTab::Mods && pack_active;
@@ -768,7 +784,7 @@ impl App {
                 install = Some((item.slug.clone(), item.title.clone()));
             }
             let label = if item.installed { "Added" } else { "Install" };
-            c.p.text(button.center(), Align2::CENTER_CENTER, label, c.font(16.0, Weight::Semi), Color32::WHITE);
+            c.p.text(button.center(), Align2::CENTER_CENTER, label, c.font(18.0, Weight::Semi), Color32::WHITE);
         }
         if busy {
             let text = activity.unwrap_or_else(|| "Working...".into());
