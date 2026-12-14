@@ -969,8 +969,8 @@ mod memory_tests {
     fn memory_flags_go_before_existing_arguments() {
         let mut args = vec![String::from("-cp"), String::from("game.jar")];
         add_java_args(&mut args, 6);
-        assert_eq!(args[0], "-Xmx6G");
-        assert_eq!(args[1], "-Xms6G");
+        assert_eq!(args[0], "-Xms512M");
+        assert_eq!(args[1], "-Xmx6G");
         assert_eq!(&args[args.len() - 2..], ["-cp", "game.jar"]);
     }
 }
