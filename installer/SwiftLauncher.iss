@@ -19,6 +19,7 @@ OutputBaseFilename=Swift-Launcher-Setup-{#AppVersion}
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
+SetupIconFile=..\\assets\\swift-launcher.ico
 UninstallDisplayIcon={app}\swift-launcher.exe
 CloseApplications=yes
 RestartApplications=no
