@@ -18,7 +18,7 @@ mod design;
 const ACCENT: Color32 = Color32::from_rgb(112, 78, 236);
 const WARN: Color32 = Color32::from_rgb(245, 190, 96);
 const BAD: Color32 = Color32::from_rgb(242, 96, 124);
-const MUTED: Color32 = Color32::from_rgb(169, 160, 198);
+const MUTED: Color32 = Color32::from_rgb(197, 191, 222);
 const TEXT: Color32 = Color32::from_rgb(247, 244, 255);
 const BG: Color32 = Color32::from_rgb(23, 21, 34);
 const SURFACE: Color32 = Color32::from_rgb(34, 31, 50);
@@ -830,6 +830,7 @@ fn setup_style(ctx: &egui::Context) {
     v.selection.bg_fill = ACCENT.linear_multiply(0.38);
     v.hyperlink_color = ACCENT;
     v.widgets.noninteractive.bg_fill = Color32::from_rgb(22, 17, 39);
+    v.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0, Color32::from_rgb(214, 210, 232));
     v.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, Color32::from_rgb(60, 47, 91));
     v.widgets.inactive.bg_fill = Color32::from_rgb(34, 26, 57);
     v.widgets.inactive.fg_stroke = egui::Stroke::new(1.0, TEXT);
@@ -843,6 +844,17 @@ fn setup_style(ctx: &egui::Context) {
     v.window_corner_radius = 16.into();
     ctx.set_visuals(v);
     ctx.global_style_mut(|s| {
+        // egui's defaults (13 pt body, 9 pt small) are too small to read comfortably.
+        use egui::{FontId, TextStyle};
+        for (style, font) in [
+            (TextStyle::Small, FontId::proportional(15.0)),
+            (TextStyle::Body, FontId::proportional(16.5)),
+            (TextStyle::Button, FontId::proportional(16.5)),
+            (TextStyle::Heading, FontId::proportional(22.0)),
+            (TextStyle::Monospace, FontId::monospace(13.5)),
+        ] {
+            s.text_styles.insert(style, font);
+        }
         s.spacing.item_spacing = egui::vec2(14.0, 12.0);
         s.spacing.button_padding = egui::vec2(17.0, 10.0);
         s.spacing.interact_size.y = 34.0;
@@ -859,7 +871,7 @@ fn card<R>(ui: &mut egui::Ui, title: Option<&str>, add: impl FnOnce(&mut egui::U
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             if let Some(t) = title {
-                ui.label(RichText::new(t.to_uppercase()).size(11.0).color(MUTED));
+                ui.label(RichText::new(t.to_uppercase()).size(14.5).color(MUTED));
             }
             add(ui)
         })
@@ -886,7 +898,7 @@ fn tab(ui: &mut egui::Ui, text: &str, selected: bool, badge: bool) -> bool {
 }
 
 fn primary_button(text: &str) -> egui::Button<'static> {
-    egui::Button::new(RichText::new(text.to_string()).size(15.0).strong().color(TEXT)).fill(ACCENT).corner_radius(8)
+    egui::Button::new(RichText::new(text.to_string()).size(16.5).strong().color(TEXT)).fill(ACCENT).corner_radius(8)
 }
 
 fn open_path(path: &PathBuf) {
@@ -991,7 +1003,7 @@ impl App {
                             .strong()
                             .color(ACCENT));
                         ui.label(RichText::new("A new version is ready to download.")
-                            .size(12.0)
+                            .size(13.5)
                             .color(MUTED));
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1154,7 +1166,7 @@ impl App {
                         } else {
                             Color32::from_rgb(200, 204, 212)
                         };
-                        ui.label(RichText::new(line).monospace().size(11.5).color(color));
+                        ui.label(RichText::new(line).monospace().size(13.0).color(color));
                     }
                 });
             });
@@ -1183,7 +1195,7 @@ impl App {
 
     fn mods_page(&mut self, ui: &mut egui::Ui) {
         ui.add_space(4.0);
-        ui.label(RichText::new("DOWNLOAD CENTER").size(11.0).strong().color(ACCENT));
+        ui.label(RichText::new("DOWNLOAD CENTER").size(14.0).strong().color(Color32::from_rgb(188, 168, 255)));
         ui.label(RichText::new("Your Minecraft library").size(30.0).strong().color(TEXT));
         ui.label(RichText::new("Discover mods, resource packs, and complete modpacks for your selected game version.").color(MUTED).small());
         ui.add_space(10.0);
@@ -1272,19 +1284,19 @@ impl App {
                     project_icon(ui, icon, &h.title, 52.0);
                     ui.vertical(|ui| {
                         ui.set_max_width((ui.available_width() - 110.0).max(100.0));
-                        ui.label(RichText::new(&h.title).size(15.0).color(TEXT));
-                        ui.label(RichText::new(format!("by {}  -  {} downloads", h.author, human_count(h.downloads))).color(MUTED).small());
+                        ui.label(RichText::new(&h.title).size(19.0).strong().color(TEXT));
+                        ui.label(RichText::new(format!("by {}  -  {} downloads", h.author, human_count(h.downloads))).color(MUTED).size(15.0));
                         let d: String = h.description.chars().take(150).collect();
-                        ui.label(RichText::new(d).color(Color32::from_rgb(190, 194, 204)).small());
+                        ui.label(RichText::new(d).color(Color32::from_rgb(224, 227, 238)).size(16.5));
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let mine = self.extras.iter().find(|e| e.slug == h.slug);
                         if busy.as_deref() == Some(h.slug.as_str()) {
                             ui.spinner();
                         } else if builtin.contains(&h.slug.as_str()) {
-                            ui.label(RichText::new("In Swift").color(ACCENT).small());
+                            ui.label(RichText::new("In Swift").color(Color32::from_rgb(188, 168, 255)).size(15.0));
                         } else if mine.is_some() {
-                            ui.label(RichText::new("Installed").color(ACCENT).small());
+                            ui.label(RichText::new("Installed").color(Color32::from_rgb(188, 168, 255)).size(15.0));
                         } else if ui.add_enabled(busy.is_none(), egui::Button::new(RichText::new("Install").strong().color(TEXT)).fill(ACCENT)).clicked() {
                             install = Some((h.slug.clone(), h.title.clone()));
                         }
@@ -1457,13 +1469,13 @@ impl App {
                     project_icon(ui, self.mod_icons.get(&pack.slug), &pack.title, 52.0);
                     ui.vertical(|ui| {
                         ui.set_max_width((ui.available_width() - 110.0).max(100.0));
-                        ui.label(RichText::new(&pack.title).size(15.0).color(TEXT));
+                        ui.label(RichText::new(&pack.title).size(16.5).color(TEXT));
                         ui.label(RichText::new(format!("by {} · {} downloads", pack.author, human_count(pack.downloads))).color(MUTED).small());
                         ui.label(RichText::new(pack.description.chars().take(140).collect::<String>()).color(MUTED).small());
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if self.modpack_busy.as_deref() == Some(pack.slug.as_str()) { ui.spinner(); }
-                        else if self.modpack_installed.iter().any(|p| p.slug == pack.slug) { ui.label(RichText::new("Installed").color(ACCENT).small()); }
+                        else if self.modpack_installed.iter().any(|p| p.slug == pack.slug) { ui.label(RichText::new("Installed").color(Color32::from_rgb(188, 168, 255)).size(15.0)); }
                         else if ui.add_enabled(self.modpack_busy.is_none(), egui::Button::new("Install").fill(ACCENT).corner_radius(8)).clicked() { install = Some((pack.slug.clone(), pack.title.clone())); }
                     });
                 });
@@ -1569,13 +1581,13 @@ impl App {
                     project_icon(ui, self.mod_icons.get(&pack.slug), &pack.title, 52.0);
                     ui.vertical(|ui| {
                         ui.set_max_width((ui.available_width() - 110.0).max(100.0));
-                        ui.label(RichText::new(&pack.title).size(15.0).color(TEXT));
+                        ui.label(RichText::new(&pack.title).size(16.5).color(TEXT));
                         ui.label(RichText::new(format!("by {} · {} downloads", pack.author, human_count(pack.downloads))).color(MUTED).small());
                         ui.label(RichText::new(pack.description.chars().take(140).collect::<String>()).color(MUTED).small());
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if self.resource_busy.as_deref() == Some(pack.slug.as_str()) { ui.spinner(); }
-                        else if self.resource_installed.iter().any(|p| p.slug == pack.slug) { ui.label(RichText::new("Installed").color(ACCENT).small()); }
+                        else if self.resource_installed.iter().any(|p| p.slug == pack.slug) { ui.label(RichText::new("Installed").color(Color32::from_rgb(188, 168, 255)).size(15.0)); }
                         else if ui.add_enabled(self.resource_busy.is_none(), egui::Button::new("Install").fill(ACCENT).corner_radius(8)).clicked() {
                             install = Some((pack.slug.clone(), pack.title.clone()));
                         }
@@ -1810,7 +1822,7 @@ impl App {
                 if r.is_newer_than(&current) && !r.notes.is_empty() {
                     egui::CollapsingHeader::new(format!("What's new in v{}", r.version)).default_open(true).show(ui, |ui| {
                         egui::ScrollArea::vertical().max_height(150.0).auto_shrink([false, true]).show(ui, |ui| {
-                            ui.label(RichText::new(update::plain_notes(&r.notes)).color(Color32::from_rgb(200, 204, 212)).size(12.5));
+                            ui.label(RichText::new(update::plain_notes(&r.notes)).color(Color32::from_rgb(200, 204, 212)).size(14.0));
                         });
                     });
                 }
