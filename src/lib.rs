@@ -617,6 +617,37 @@ fn write_fps_options(game_dir: &Path, log: &dyn Fn(&str)) -> Res<()> {
     Ok(())
 }
 
+/// Merges `settings` into `options.txt`: listed keys are replaced or added, every other line is kept
+/// as-is. The original is copied once to `options.txt.swift-backup`. Returns how many keys were set.
+/// Minecraft rewrites this file on exit, so call it only while the game is closed.
+pub fn apply_video_options(game_dir: &Path, settings: &[(&str, &str)]) -> Res<usize> {
+    let path = game_dir.join("options.txt");
+    let existing = fs::read_to_string(&path).unwrap_or_default();
+    if path.exists() {
+        let backup = game_dir.join(format!("options.txt{}", BACKUP_SUFFIX));
+        if !backup.exists() {
+            fs::copy(&path, &backup).map_err(|e| format!("Could not back up options.txt: {}", e))?;
+        }
+    }
+    let mut done: HashSet<&str> = HashSet::new();
+    let mut text = String::with_capacity(existing.len() + 128);
+    for line in existing.lines() {
+        let key = line.split(':').next().unwrap_or("");
+        match settings.iter().find(|(k, _)| *k == key) {
+            Some((k, v)) => { if done.insert(k) { let _ = writeln!(text, "{}:{}", k, v); } }
+            None => { let _ = writeln!(text, "{}", line); }
+        }
+    }
+    for (k, v) in settings {
+        if done.insert(k) { let _ = writeln!(text, "{}:{}", k, v); }
+    }
+    fs::create_dir_all(game_dir).map_err(|e| e.to_string())?;
+    let tmp = game_dir.join("options.txt.swift-tmp");
+    fs::write(&tmp, text).map_err(|e| format!("Could not write video settings: {}", e))?;
+    fs::rename(&tmp, &path).map_err(|e| format!("Could not save video settings: {}", e))?;
+    Ok(settings.len())
+}
+
 fn add_launcher_profile(_mc_dir: &Path, version_id: &str, game_dir: &Path, ram: u32, java_major: u32, log: &dyn Fn(&str)) -> Res<()> {
     // Swift keeps its own profile metadata and never edits or depends on the official launcher's files.
     write_json_atomic(&game_dir.join("swift_profile.json"), &json!({
@@ -1026,5 +1057,20 @@ mod profile_tests {
         assert_eq!(installed_status(&mc).unwrap().game_version, "1.21.1");
         assert!(select_swift_profile(&mc, "../elsewhere").is_err());
         fs::remove_dir_all(mc).ok();
+    }
+
+    #[test]
+    fn video_options_merge_keeps_other_lines_and_backs_up_once() {
+        let dir = env::temp_dir().join(format!("swift-opts-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("options.txt"), "fov:0.5\nrenderDistance:32\nmaxFps:144\n").unwrap();
+        apply_video_options(&dir, &[("renderDistance", "5"), ("particles", "2")]).unwrap();
+        let text = fs::read_to_string(dir.join("options.txt")).unwrap();
+        assert_eq!(text, "fov:0.5\nrenderDistance:5\nmaxFps:144\nparticles:2\n");
+        apply_video_options(&dir, &[("renderDistance", "6")]).unwrap();
+        let backup = fs::read_to_string(dir.join("options.txt.swift-backup")).unwrap();
+        assert!(backup.contains("renderDistance:32"));
+        fs::remove_dir_all(dir).ok();
     }
 }

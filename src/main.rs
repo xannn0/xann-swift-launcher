@@ -125,6 +125,7 @@ struct App {
     progress: f32,
     log: Vec<String>,
     last_error: Option<String>,
+    fps_profile_note: Option<(bool, String)>,
     status: Option<Status>,
     confirm_remove: bool,
     confirm_stop: bool,
@@ -224,6 +225,7 @@ impl App {
             progress: 0.0,
             log: Vec::new(),
             last_error: None,
+            fps_profile_note: None,
             confirm_remove: false,
             confirm_stop: false,
             confirm_pack_remove: None,
@@ -1705,6 +1707,30 @@ impl App {
         } else if auto_changed || ram_changed {
             self.settings.ram_gb = Some(self.ram);
             let _ = settings::save(&self.settings);
+        }
+        let class = performance::graphics_class(&self.hardware);
+        let game_running = self.game_process.is_some();
+        let mut apply_fps = false;
+        let fps_note = self.fps_profile_note.clone();
+        card(ui, Some("FPS graphics profile"), |ui| {
+            ui.label(format!("Detected class: {}. Lowers render distance, particles, shadows and smooth lighting to cut GPU work.", class.label()));
+            ui.label(RichText::new("Your other settings (FOV, keybinds, max FPS, v-sync) are kept, and options.txt is backed up first.").color(MUTED));
+            if ui.add_enabled(!game_running, egui::Button::new("Apply FPS graphics profile")).clicked() {
+                apply_fps = true;
+            }
+            if game_running {
+                ui.label(RichText::new("Close Minecraft first; it rewrites these settings when it exits.").color(WARN));
+            }
+            if let Some((good, text)) = &fps_note {
+                ui.label(RichText::new(text).color(if *good { ACCENT } else { WARN }));
+            }
+        });
+        if apply_fps {
+            let result = apply_video_options(&game_dir(&self.mc_dir), &performance::fps_graphics_options(class));
+            self.fps_profile_note = Some(match result {
+                Ok(n) => (true, format!("Applied {} video settings.", n)),
+                Err(e) => (false, e),
+            });
         }
         card(ui, Some("What this changes"), |ui| {
             ui.label("Swift selects a sensible Java heap size and applies a small set of broadly compatible G1 garbage-collector options.");

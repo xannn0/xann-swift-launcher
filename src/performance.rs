@@ -222,6 +222,44 @@ pub fn jvm_arguments(ram_gb: u32) -> Vec<String> {
     ]
 }
 
+/// Graphics workload class used to pick video settings. Unlike `HardwareTier` it also looks at how
+/// old the GPU is, without changing the RAM recommendation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GraphicsClass { Light, Standard, Heavy }
+impl GraphicsClass {
+    pub fn label(self) -> &'static str {
+        match self { Self::Light => "Low-end (lightest)", Self::Standard => "Balanced", Self::Heavy => "High-performance" }
+    }
+}
+
+/// Very old GPUs (roughly 2009-2013 entry cards) that cannot render modern Minecraft at long distances.
+fn is_legacy_gpu(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    ["geforce 210", "geforce 310", "geforce 405", "geforce gt 2", "geforce gt 3", "geforce gt 4",
+     "geforce gt 5", "geforce gt 6", "geforce gt 7", "geforce 8", "geforce 9", "intel(r) hd graphics 2", "intel(r) hd graphics 3"]
+        .iter().any(|part| n.contains(part))
+}
+
+pub fn graphics_class(hw: &Hardware) -> GraphicsClass {
+    if !hw.gpus.is_empty() && hw.gpus.iter().all(|g| is_legacy_gpu(g)) { return GraphicsClass::Light; }
+    match hw.tier { HardwareTier::Low => GraphicsClass::Light, HardwareTier::Mid => GraphicsClass::Standard, HardwareTier::High => GraphicsClass::Heavy }
+}
+
+/// Video settings that reduce GPU/CPU work per frame. Render distance is the biggest lever.
+/// maxFps, vsync and the resource pack list are deliberately left to the player.
+pub fn fps_graphics_options(class: GraphicsClass) -> Vec<(&'static str, &'static str)> {
+    let (render, simulation) = match class {
+        GraphicsClass::Light => ("5", "5"),
+        GraphicsClass::Standard => ("8", "6"),
+        GraphicsClass::Heavy => ("12", "8"),
+    };
+    vec![
+        ("renderDistance", render), ("simulationDistance", simulation), ("graphicsMode", "0"),
+        ("particles", "2"), ("entityShadows", "false"), ("renderClouds", "\"false\""),
+        ("biomeBlendRadius", "0"), ("ao", "false"),
+    ]
+}
+
 pub fn logical_cpu_threads() -> usize {
     std::thread::available_parallelism().map(|count| count.get()).unwrap_or(1)
 }
@@ -267,5 +305,17 @@ mod tests {
         let high = Hardware { memory: Some(MemoryInfo { total_bytes: 32*GIB, available_bytes: 24*GIB }),
             cpu_name: "test".into(), logical_threads: 16, gpus: vec!["NVIDIA GeForce RTX".into()], tier: HardwareTier::High };
         assert_eq!(high.recommended_ram_gb(), 6);
+    }
+    #[test]
+    fn legacy_gpus_get_the_lightest_graphics_class() {
+        assert!(is_legacy_gpu("NVIDIA GeForce 210"));
+        assert!(!is_legacy_gpu("NVIDIA GeForce GTX 1660"));
+        let hw = Hardware { memory: Some(MemoryInfo { total_bytes: 8*GIB, available_bytes: 6*GIB }),
+            cpu_name: "test".into(), logical_threads: 4, gpus: vec!["NVIDIA GeForce 210".into()], tier: HardwareTier::Mid };
+        assert_eq!(graphics_class(&hw), GraphicsClass::Light);
+        assert_eq!(hw.recommended_ram_gb(), 3); // RAM recommendation is unchanged by GPU age
+        let opts = fps_graphics_options(GraphicsClass::Light);
+        assert!(opts.contains(&("renderDistance", "5")));
+        assert!(!opts.iter().any(|(k, _)| *k == "maxFps" || *k == "enableVsync"));
     }
 }
