@@ -167,7 +167,7 @@ pub fn total_ram_gb() -> f64 {
 
 /// Baseline recommendation when only total RAM is known.
 pub fn recommended_ram_gb(total: f64) -> u32 {
-    if total >= 16.0 { 4 } else if total >= 8.0 { 3 } else { 2 }
+    performance::baseline_ram_gb(total)
 }
 
 fn java_args(ram: u32) -> String {
@@ -754,6 +754,7 @@ pub fn launch_offline(mc_dir: &Path, username: &str, ram: u32) -> Res<std::proce
         use std::os::windows::process::CommandExt;
         child.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
+    prefer_dedicated_gpu(child.get_program());
     child.spawn()
         .map_err(|e| format!("Could not start Java/Minecraft: {}. See {} for details.", e, launch_log.display()))
 }
@@ -803,8 +804,30 @@ pub fn launch_microsoft(mc_dir: &Path, username: &str, uuid: &str, access_token:
         use std::os::windows::process::CommandExt;
         child.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
+    prefer_dedicated_gpu(child.get_program());
     child.spawn()
         .map_err(|e| format!("Could not start Java/Minecraft: {}. See {} for details.", e, launch_log.display()))
+}
+
+/// Asks Windows to run this Java on the high-performance GPU (matters on laptops with two).
+/// A choice the player already made for this file is left alone, and failure never blocks launch.
+pub(crate) fn prefer_dedicated_gpu(java: &std::ffi::OsStr) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const KEY: &str = r"HKCU\Software\Microsoft\DirectX\UserGpuPreferences";
+        let reg = || {
+            let mut c = std::process::Command::new("reg");
+            c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+            c
+        };
+        if reg().args(["query", KEY, "/v"]).arg(java).output().map(|o| o.status.success()).unwrap_or(true) {
+            return;
+        }
+        let _ = reg().args(["add", KEY, "/v"]).arg(java).args(["/t", "REG_SZ", "/d", "GpuPreference=2;", "/f"]).output();
+    }
+    #[cfg(not(windows))]
+    let _ = java;
 }
 
 /// The folder of the Swift profile that is currently selected.
@@ -955,7 +978,7 @@ mod tests {
 
     #[test]
     fn ram_choice() {
-        assert_eq!(recommended_ram_gb(32.0), 4);
+        assert_eq!(recommended_ram_gb(32.0), 6);
         assert_eq!(recommended_ram_gb(8.0), 3);
         assert_eq!(recommended_ram_gb(4.0), 2);
     }

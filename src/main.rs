@@ -1373,13 +1373,14 @@ impl App {
             self.select_pack(Some(Self::pack_key(&pack)));
         }
         let username = self.offline_username.clone();
+        let account = self.microsoft_account.clone();
         let ram = self.ram;
         self.remember_choices();
         let mc_dir = self.mc_dir.clone();
         self.begin(Task::Launch);
         let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
         thread::spawn(move || {
-            let result = modpacks::launch_offline(&mc_dir, &pack, &username, ram);
+            let result = modpacks::launch(&mc_dir, &pack, &username, account.as_ref(), ram);
             let _ = tx.send(Msg::Launched(result));
             ctx.request_repaint();
         });

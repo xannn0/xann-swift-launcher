@@ -116,21 +116,27 @@ pub fn detect_memory() -> Option<MemoryInfo> {
     None
 }
 
+/// Heap size from installed RAM alone. The cutoffs sit below 8, 16 and 32 GB because the
+/// operating system reports a little less than what is installed (an 8 GB PC shows about 7.8).
+pub fn baseline_ram_gb(total_gb: f64) -> u32 {
+    if total_gb >= 31.0 {
+        6
+    } else if total_gb >= 15.0 {
+        4
+    } else if total_gb >= 7.0 {
+        3
+    } else {
+        2
+    }
+}
+
 /// Choose a modest heap based on both installed and currently available RAM.
 /// Keep at least 1 GiB clear for the OS on smaller systems and 2 GiB on larger systems.
 pub fn recommended_ram_gb(memory: MemoryInfo) -> u32 {
     let total_gb = memory.total_gb();
     let available_gb = memory.available_gb();
-    let baseline = if total_gb >= 32.0 {
-        6
-    } else if total_gb >= 16.0 {
-        4
-    } else if total_gb >= 8.0 {
-        3
-    } else {
-        2
-    };
-    let reserve_gb = if total_gb < 8.0 { 1.0 } else { 2.0 };
+    let baseline = baseline_ram_gb(total_gb);
+    let reserve_gb = if total_gb < 7.0 { 1.0 } else { 2.0 };
     let available_budget = (available_gb - reserve_gb).floor().max(2.0) as u32;
     baseline.min(available_budget).clamp(2, 8)
 }
@@ -164,6 +170,14 @@ mod tests {
         assert_eq!(recommended_ram_gb(roomy_8gb), 3);
         assert_eq!(recommended_ram_gb(busy_8gb), 2);
         assert_eq!(recommended_ram_gb(roomy_32gb), 6);
+    }
+
+    #[test]
+    fn slightly_less_than_installed_ram_still_counts() {
+        assert_eq!(baseline_ram_gb(7.8), 3);
+        assert_eq!(baseline_ram_gb(15.8), 4);
+        assert_eq!(baseline_ram_gb(31.8), 6);
+        assert_eq!(baseline_ram_gb(5.8), 2);
     }
 
     #[test]
