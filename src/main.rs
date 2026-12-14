@@ -12,15 +12,15 @@ use swift_core::settings::{self, Settings};
 use swift_core::update::{self, Release, Source, Staged};
 use swift_core::*;
 
-const ACCENT: Color32 = Color32::from_rgb(125, 82, 255);
-const WARN: Color32 = Color32::from_rgb(245, 190, 96);
-const BAD: Color32 = Color32::from_rgb(242, 96, 124);
-const MUTED: Color32 = Color32::from_rgb(169, 160, 198);
-const TEXT: Color32 = Color32::from_rgb(247, 244, 255);
-const BG: Color32 = Color32::from_rgb(13, 10, 26);
-const SURFACE: Color32 = Color32::from_rgb(28, 22, 48);
-const BORDER: Color32 = Color32::from_rgb(69, 54, 105);
-const INK: Color32 = Color32::from_rgb(20, 13, 39);
+const ACCENT: Color32 = Color32::from_rgb(72, 187, 120);
+const WARN: Color32 = Color32::from_rgb(237, 169, 61);
+const BAD: Color32 = Color32::from_rgb(235, 87, 87);
+const MUTED: Color32 = Color32::from_rgb(150, 156, 168);
+const TEXT: Color32 = Color32::from_rgb(226, 229, 236);
+const BG: Color32 = Color32::from_rgb(22, 24, 29);
+const SURFACE: Color32 = Color32::from_rgb(30, 33, 40);
+const BORDER: Color32 = Color32::from_rgb(46, 50, 60);
+const INK: Color32 = Color32::from_rgb(10, 20, 14);
 
 enum Msg {
     Versions(Res<Vec<String>>),
@@ -573,30 +573,22 @@ impl App {
 
 fn setup_style(ctx: &egui::Context) {
     let mut v = egui::Visuals::dark();
-    v.panel_fill = Color32::from_rgb(13, 10, 26);
-    v.window_fill = Color32::from_rgb(20, 15, 35);
-    v.extreme_bg_color = Color32::from_rgb(8, 6, 18);
-    v.faint_bg_color = Color32::from_rgb(34, 26, 58);
-    v.selection.bg_fill = ACCENT.linear_multiply(0.38);
+    v.panel_fill = BG;
+    v.window_fill = BG;
+    v.extreme_bg_color = Color32::from_rgb(14, 15, 19);
+    v.faint_bg_color = SURFACE;
+    v.selection.bg_fill = ACCENT.linear_multiply(0.55);
     v.hyperlink_color = ACCENT;
-    v.widgets.noninteractive.bg_fill = Color32::from_rgb(22, 17, 39);
-    v.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, Color32::from_rgb(60, 47, 91));
-    v.widgets.inactive.bg_fill = Color32::from_rgb(34, 26, 57);
-    v.widgets.inactive.fg_stroke = egui::Stroke::new(1.0, TEXT);
-    v.widgets.hovered.bg_fill = Color32::from_rgb(54, 39, 91);
-    v.widgets.hovered.fg_stroke = egui::Stroke::new(1.0, Color32::WHITE);
-    v.widgets.active.bg_fill = ACCENT;
-    v.widgets.active.fg_stroke = egui::Stroke::new(1.0, TEXT);
-    v.widgets.inactive.corner_radius = 12.into();
-    v.widgets.hovered.corner_radius = 12.into();
-    v.widgets.active.corner_radius = 12.into();
-    v.window_corner_radius = 16.into();
+    v.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, BORDER);
+    v.widgets.inactive.corner_radius = 7.into();
+    v.widgets.hovered.corner_radius = 7.into();
+    v.widgets.active.corner_radius = 7.into();
     ctx.set_visuals(v);
     ctx.global_style_mut(|s| {
-        s.spacing.item_spacing = egui::vec2(14.0, 12.0);
-        s.spacing.button_padding = egui::vec2(17.0, 10.0);
-        s.spacing.interact_size.y = 34.0;
-        s.spacing.scroll.bar_width = 7.0;
+        s.spacing.item_spacing = egui::vec2(10.0, 8.0);
+        s.spacing.button_padding = egui::vec2(12.0, 6.0);
+        s.spacing.interact_size.y = 26.0;
+        s.spacing.scroll.bar_width = 8.0;
     });
 }
 
@@ -604,8 +596,8 @@ fn card<R>(ui: &mut egui::Ui, title: Option<&str>, add: impl FnOnce(&mut egui::U
     egui::Frame::new()
         .fill(SURFACE)
         .stroke(egui::Stroke::new(1.0, BORDER))
-        .corner_radius(14)
-        .inner_margin(16)
+        .corner_radius(10)
+        .inner_margin(12)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             if let Some(t) = title {
@@ -626,7 +618,7 @@ fn dot(ui: &mut egui::Ui, color: Color32, filled: bool) {
 }
 
 fn tab(ui: &mut egui::Ui, text: &str, selected: bool, badge: bool) -> bool {
-    let fill = if selected { Color32::from_rgb(48, 36, 91) } else { Color32::TRANSPARENT };
+    let fill = if selected { Color32::from_rgb(44, 49, 60) } else { Color32::TRANSPARENT };
     let color = if selected { TEXT } else { MUTED };
     let resp = ui.add(egui::Button::new(RichText::new(text).color(color)).fill(fill).stroke(egui::Stroke::NONE).corner_radius(8));
     if badge {
@@ -636,7 +628,7 @@ fn tab(ui: &mut egui::Ui, text: &str, selected: bool, badge: bool) -> bool {
 }
 
 fn primary_button(text: &str) -> egui::Button<'static> {
-    egui::Button::new(RichText::new(text.to_string()).size(15.0).strong().color(TEXT)).fill(ACCENT).corner_radius(8)
+    egui::Button::new(RichText::new(text.to_string()).size(15.0).color(INK)).fill(ACCENT).corner_radius(8)
 }
 
 fn open_path(path: &PathBuf) {
@@ -732,73 +724,25 @@ impl App {
     fn hero(&mut self, ui: &mut egui::Ui) {
         let rect = ui.max_rect();
         let mut mesh = egui::Mesh::default();
-        let (top, bottom) = (Color32::from_rgb(35, 25, 72), Color32::from_rgb(13, 11, 25));
+        let (top, bottom) = (Color32::from_rgb(26, 48, 40), Color32::from_rgb(14, 16, 20));
         let i = mesh.vertices.len() as u32;
-        for (pos, col) in [(rect.left_top(), top), (rect.right_top(), Color32::from_rgb(27, 20, 56)), (rect.right_bottom(), bottom), (rect.left_bottom(), bottom)] {
+        for (pos, col) in [(rect.left_top(), top), (rect.right_top(), Color32::from_rgb(20, 34, 44)), (rect.right_bottom(), bottom), (rect.left_bottom(), bottom)] {
             mesh.vertices.push(egui::epaint::Vertex { pos, uv: egui::epaint::WHITE_UV, color: col });
         }
         mesh.indices.extend([i, i + 1, i + 2, i, i + 2, i + 3]);
         ui.painter().add(mesh);
-        // Layered pixel terrain and a softly animated violet atmosphere.
-        let time = ui.input(|i| i.time) as f32;
-        ui.ctx().request_repaint_after(std::time::Duration::from_millis(40));
-        let painter = ui.painter();
-        let block = (rect.width() / 30.0).clamp(16.0, 34.0);
-        for layer in 0..3 {
-            let base_y = rect.top() + rect.height() * (0.72 + layer as f32 * 0.075);
-            for n in 0..32 {
-                let x = rect.left() + n as f32 * (rect.width() / 31.0);
-                let wave = ((n as f32 * 1.45 + layer as f32 * 2.0).sin() * 0.5 + 0.5) * rect.height() * 0.09;
-                let height = block * (1.0 + ((n * 7 + layer * 3) % 5) as f32 * 0.65) + wave;
-                let shade = layer as u8 * 5;
-                let color = Color32::from_rgb(19 + shade, 13 + shade, 39 + shade * 2);
-                let terrain = egui::Rect::from_min_size(
-                    egui::pos2(x, base_y - height),
-                    egui::vec2(block + 2.0, height + rect.height() * 0.4),
-                );
-                painter.rect_filled(terrain, 1, color);
-                if layer == 0 && n % 3 == 0 {
-                    let crown = egui::Rect::from_min_size(
-                        egui::pos2(x - block * 0.2, base_y - height - block * 0.55),
-                        egui::vec2(block * 1.4, block * 0.72),
-                    );
-                    painter.rect_filled(crown, 2, Color32::from_rgb(47, 30, 91));
-                }
-            }
-        }
-        for n in 0..28 {
-            let seed = n as f32;
-            let x = rect.left() + ((seed * 0.618).fract()) * rect.width();
-            let y = rect.top() + ((seed * 0.371 + time * 0.012).fract()) * rect.height() * 0.62;
-            let pulse = 0.18 + ((time * 0.8 + seed).sin() * 0.5 + 0.5) * 0.42;
-            let size = 1.5 + (seed % 3.0);
-            painter.circle_filled(egui::pos2(x, y), size, ACCENT.linear_multiply(pulse));
-        }
-        for (fx, fy, sz, alpha) in [
-            (0.76, 0.20, 150.0, 0.08),
-            (0.88, 0.38, 86.0, 0.06),
-            (0.56, 0.29, 58.0, 0.05),
-        ] {
-            let drift = (time * 0.35 + fx * 8.0).sin() * 5.0;
-            let center = egui::pos2(
-                rect.left() + rect.width() * fx + drift,
-                rect.top() + rect.height() * fy,
-            );
-            let r = egui::Rect::from_center_size(center, egui::vec2(sz, sz));
-            painter.rect_filled(r, 8, ACCENT.linear_multiply(alpha));
+        // soft blocks for a little depth
+        for (fx, fy, sz, a) in [(0.72, 0.18, 120.0, 0.07), (0.84, 0.34, 70.0, 0.05), (0.58, 0.30, 46.0, 0.05)] {
+            let r = egui::Rect::from_center_size(egui::pos2(rect.left() + rect.width() * fx, rect.top() + rect.height() * fy), egui::vec2(sz, sz));
+            ui.painter().rect_filled(r, 6, ACCENT.linear_multiply(a));
         }
 
         egui::Frame::new().inner_margin(egui::Margin::same(22)).show(ui, |ui| {
-            ui.set_min_size(egui::vec2(ui.available_width(), 340.0));
-            ui.add_space(18.0);
-            ui.label(RichText::new("SWIFT  /  PERFORMANCE LAUNCHER").size(11.0).strong().color(ACCENT));
-            ui.label(RichText::new("Your game.\nYour pace.").size(34.0).strong().color(TEXT));
-            ui.label(RichText::new("A cleaner way to install, manage, and launch Minecraft.").size(14.0).color(MUTED));
-            ui.add_space(18.0);
+            ui.set_min_size(ui.available_size());
             self.home_top(ui);
-            ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
+            ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
                 ui.scope(|ui| {
-                    ui.set_max_width(380.0);
+                    ui.set_max_width(340.0);
                     self.action_bar(ui);
                 });
                 ui.add_space(6.0);
