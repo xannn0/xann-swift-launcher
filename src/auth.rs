@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 /// Public client ID previously used while configuring Swift's Microsoft login.
 /// It is not a client secret and is safe to ship in a desktop application.
-const DEFAULT_CLIENT_ID: &str = "c44b4083-3bb0-49c1-b47d-974e53cbdf3c";
+const DEFAULT_CLIENT_ID: &str = "e9e33ce6-840f-4472-b0af-23a3a7c3b705";
 const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(300);
 
 #[derive(Clone)]
