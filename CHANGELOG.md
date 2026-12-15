@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.10.1
+
+- Fixed Microsoft browser sign-in not returning to the launcher: the local callback connection is now read in blocking mode (a Windows socket from a non-blocking listener is non-blocking too, so the redirect was dropped) and listens on 127.0.0.1.
+- Added tests that simulate the browser redirect, a stray favicon request, a denied sign-in, and a timeout.
+
 ## 1.10.0
 
 - Added selectable JVM flag sets: conservative G1 (default), tuned G1, and generational ZGC on Java 21 or newer.

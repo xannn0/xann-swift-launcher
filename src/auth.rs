@@ -33,7 +33,7 @@ pub fn sign_in() -> Result<MicrosoftAccount, String> {
         .filter(|value| !value.trim().is_empty())
         .unwrap_or_else(|| DEFAULT_CLIENT_ID.to_string());
 
-    let listener = TcpListener::bind(("localhost", 0))
+    let listener = TcpListener::bind(("127.0.0.1", 0))
         .map_err(|e| format!("Could not start the local Microsoft sign-in listener: {}", e))?;
     listener
         .set_nonblocking(true)
@@ -52,14 +52,36 @@ pub fn sign_in() -> Result<MicrosoftAccount, String> {
     open_browser(&login_url)
         .map_err(|e| format!("Could not open your browser for Microsoft sign-in: {}", e))?;
 
-    let deadline = Instant::now() + SIGN_IN_TIMEOUT;
-    let auth_code = loop {
+    let auth_code = wait_for_callback(&listener, &expected_state, Instant::now() + SIGN_IN_TIMEOUT)?;
+
+    let (username, uuid, access_token) = complete_login_with_diagnostics(
+        &client_id,
+        &redirect_uri,
+        &auth_code,
+        &code_verifier,
+    )
+    .map_err(|message| format!("Minecraft account verification failed: {}", message))?;
+
+    if username.trim().is_empty() || uuid.trim().is_empty() || access_token.trim().is_empty() {
+        return Err("Microsoft sign-in completed, but Minecraft did not return a usable Java profile.".into());
+    }
+
+    Ok(MicrosoftAccount { username, uuid, access_token })
+}
+
+/// Waits for the browser to be redirected back with the authorization code.
+fn wait_for_callback(listener: &TcpListener, expected_state: &str, deadline: Instant) -> Result<String, String> {
+    loop {
         if Instant::now() >= deadline {
             return Err("Microsoft sign-in timed out. Please try again.".into());
         }
 
         match listener.accept() {
             Ok((mut stream, _)) => {
+                // On Windows a socket accepted from a non-blocking listener is itself
+                // non-blocking, so the browser's request would fail to read and be dropped.
+                stream.set_nonblocking(false)
+                    .map_err(|e| format!("Could not configure the sign-in connection: {}", e))?;
                 let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
                 let mut reader = BufReader::new(
                     stream.try_clone().map_err(|e| format!("Could not read the sign-in response: {}", e))?
@@ -75,14 +97,14 @@ pub fn sign_in() -> Result<MicrosoftAccount, String> {
                     continue;
                 }
 
-                match parse_callback_target(target, &expected_state) {
+                match parse_callback_target(target, expected_state) {
                     Ok(code) => {
                         browser_response(
                             &mut stream,
                             "Microsoft sign-in received. You can close this tab and return to Swift Launcher.",
                         )
                         .map_err(|e| format!("Could not finish the browser sign-in response: {}", e))?;
-                        break code;
+                        return Ok(code);
                     }
                     Err(error) if error.starts_with("Microsoft sign-in was not completed") => {
                         let _ = browser_response(
@@ -107,21 +129,7 @@ pub fn sign_in() -> Result<MicrosoftAccount, String> {
                 return Err(format!("Could not receive the Microsoft sign-in response: {}", e));
             }
         }
-    };
-
-    let (username, uuid, access_token) = complete_login_with_diagnostics(
-        &client_id,
-        &redirect_uri,
-        &auth_code,
-        &code_verifier,
-    )
-    .map_err(|message| format!("Minecraft account verification failed: {}", message))?;
-
-    if username.trim().is_empty() || uuid.trim().is_empty() || access_token.trim().is_empty() {
-        return Err("Microsoft sign-in completed, but Minecraft did not return a usable Java profile.".into());
     }
-
-    Ok(MicrosoftAccount { username, uuid, access_token })
 }
 
 /// Runs the Xbox-to-Minecraft exchange while preserving Minecraft Services'
@@ -365,5 +373,43 @@ mod tests {
             "expected",
         ).unwrap_err();
         assert!(error.starts_with("Microsoft sign-in was not completed"));
+    }
+
+    fn browser_visit(port: u16, target: &str) -> String {
+        use std::io::Read;
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        write!(stream, "GET {} HTTP/1.1\r\nHost: localhost\r\n\r\n", target).unwrap();
+        let mut reply = String::new();
+        stream.read_to_string(&mut reply).unwrap();
+        reply
+    }
+
+    #[test]
+    fn callback_server_returns_the_code_and_ignores_stray_requests() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        listener.set_nonblocking(true).unwrap(); // as in sign_in()
+        let port = listener.local_addr().unwrap().port();
+        let browser = thread::spawn(move || {
+            let favicon = browser_visit(port, "/favicon.ico");
+            let real = browser_visit(port, "/?code=the%2Fcode&state=expected");
+            (favicon, real)
+        });
+        let code = wait_for_callback(&listener, "expected", Instant::now() + Duration::from_secs(20)).unwrap();
+        assert_eq!(code, "the/code");
+        let (favicon, real) = browser.join().unwrap();
+        assert!(favicon.contains("not the Swift Launcher sign-in response"));
+        assert!(real.contains("Microsoft sign-in received"));
+    }
+
+    #[test]
+    fn callback_server_reports_denial_and_times_out() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let browser = thread::spawn(move || browser_visit(port, "/?error=access_denied&state=s"));
+        let error = wait_for_callback(&listener, "s", Instant::now() + Duration::from_secs(20)).unwrap_err();
+        assert!(error.starts_with("Microsoft sign-in was not completed"));
+        browser.join().unwrap();
+        assert!(wait_for_callback(&listener, "s", Instant::now()).unwrap_err().contains("timed out"));
     }
 }
