@@ -11,12 +11,15 @@
 //! your own Microsoft account. Nothing runs in the background while you play.
 
 pub mod auth;
+pub mod benchmark;
+pub mod game_watch;
 pub mod mods;
 pub mod modpacks;
 pub mod performance;
 pub mod resource_packs;
 pub mod settings;
 pub mod update;
+pub mod winsys;
 
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256, Sha512};
@@ -49,25 +52,22 @@ pub const MODS: &[(&str, &str, &str)] = &[
     ("immediatelyfast", "ImmediatelyFast", "Faster HUD, text and entity rendering"),
     ("modernfix", "ModernFix", "Faster startup, less memory"),
     ("dynamic-fps", "Dynamic FPS", "Cuts CPU/GPU use when the window is unfocused"),
+    ("moreculling", "More Culling", "Skips drawing more block faces you cannot see"),
+    ("sodium-extra", "Sodium Extra", "Extra switches for animations, particles and fog"),
 ];
+
+/// The two mods controlled by the "More Culling and Sodium Extra" setting.
+pub const CULLING_EXTRAS: [&str; 2] = ["moreculling", "sodium-extra"];
 
 pub fn default_mods() -> Vec<String> {
-    MODS.iter().map(|m| m.0.to_string()).collect()
+    mods_for(true)
 }
 
-/// Written only if the swift folder has no options.txt yet.
-const FPS_OPTIONS: &[(&str, &str)] = &[
-    ("renderDistance", "8"),
-    ("simulationDistance", "6"),
-    ("graphicsMode", "0"),
-    ("maxFps", "260"),
-    ("enableVsync", "false"),
-    ("particles", "2"),
-    ("entityShadows", "false"),
-    ("renderClouds", "\"false\""),
-    ("biomeBlendRadius", "0"),
-    ("ao", "false"),
-];
+/// The default selection, with or without More Culling and Sodium Extra.
+pub fn mods_for(culling_extras: bool) -> Vec<String> {
+    MODS.iter().map(|m| m.0).filter(|slug| culling_extras || !CULLING_EXTRAS.contains(slug))
+        .map(String::from).collect()
+}
 
 pub type Res<T> = Result<T, String>;
 
@@ -170,15 +170,33 @@ pub fn recommended_ram_gb(total: f64) -> u32 {
     performance::baseline_ram_gb(total)
 }
 
-fn java_args(ram: u32) -> String {
-    performance::jvm_arguments(ram.clamp(2, 8)).join(" ")
+/// Puts Swift's heap and GC flags first and removes any existing heap-size or collector flags,
+/// so exactly one set is effective. Other Minecraft/loader arguments are preserved.
+pub(crate) fn add_java_args(args: &mut Vec<String>, tuning: &Tuning, java_major: u32) {
+    const COLLECTORS: [&str; 6] = ["-XX:+UseG1GC", "-XX:+UseZGC", "-XX:+ZGenerational",
+        "-XX:+UseParallelGC", "-XX:+UseSerialGC", "-XX:+UseShenandoahGC"];
+    args.retain(|arg| !arg.starts_with("-Xms") && !arg.starts_with("-Xmx") && !COLLECTORS.contains(&arg.as_str()));
+    args.splice(0..0, performance::build_jvm_args(tuning.jvm, tuning.ram, java_major));
 }
 
-/// Adds conservative Swift JVM flags and removes existing heap-size flags so there is
-/// exactly one effective Xms/Xmx pair. Other Minecraft/loader arguments are preserved.
-pub(crate) fn add_java_args(args: &mut Vec<String>, ram: u32) {
-    args.retain(|arg| !arg.starts_with("-Xms") && !arg.starts_with("-Xmx"));
-    args.splice(0..0, java_args(ram).split_whitespace().map(String::from));
+/// The user's launch-time choices.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Tuning {
+    pub ram: u32,
+    pub jvm: performance::JvmProfile,
+    /// Video settings to give a Swift profile that has no options.txt yet.
+    pub first_launch_video: Option<performance::GraphicsClass>,
+    /// Start the game with high CPU priority (Windows).
+    pub high_priority: bool,
+    /// Ask Windows to use the high-performance GPU for the game's Java (Windows).
+    pub gpu_preference: bool,
+}
+
+impl Tuning {
+    pub fn from_settings(settings: &settings::Settings, ram: u32) -> Self {
+        Tuning { ram, jvm: settings.jvm_profile, first_launch_video: None,
+            high_priority: settings.high_priority, gpu_preference: settings.gpu_preference }
+    }
 }
 
 fn write_json_atomic(path: &Path, data: &Value) -> Res<()> {
@@ -602,19 +620,23 @@ fn install_mods(net: &Net, cfg: &Config, game_dir: &Path, game: &str, slugs: &[S
     Ok(installed)
 }
 
-fn write_fps_options(game_dir: &Path, log: &dyn Fn(&str)) -> Res<()> {
+/// Writes video settings for this hardware class, but only into a profile that has none yet.
+/// Returns true if a file was written.
+pub fn write_first_launch_options(game_dir: &Path, class: performance::GraphicsClass) -> Res<bool> {
+    use std::io::Write as _;
     let path = game_dir.join("options.txt");
-    if path.exists() {
-        log("Kept your existing video settings");
-        return Ok(());
-    }
     let mut text = String::new();
-    for (k, v) in FPS_OPTIONS {
+    for (k, v) in performance::first_launch_options(class) {
         let _ = writeln!(text, "{}:{}", k, v);
     }
-    fs::write(&path, text).map_err(|e| format!("Could not write {}: {}", path.display(), e))?;
-    log("Wrote FPS-friendly video settings");
-    Ok(())
+    fs::create_dir_all(game_dir).map_err(|e| format!("Could not create {}: {}", game_dir.display(), e))?;
+    match fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+        Ok(mut file) => file.write_all(text.as_bytes())
+            .map(|_| true)
+            .map_err(|e| format!("Could not write {}: {}", path.display(), e)),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+        Err(e) => Err(format!("Could not write {}: {}", path.display(), e)),
+    }
 }
 
 /// Merges `settings` into `options.txt`: listed keys are replaced or added, every other line is kept
@@ -666,11 +688,13 @@ pub struct Options {
     pub mc_dir: PathBuf,
     /// Modrinth slugs. Sodium is always added.
     pub mods: Vec<String>,
+    /// Give a profile without options.txt video settings suited to this computer.
+    pub video_options: bool,
 }
 
 impl Options {
     pub fn new(mc_dir: PathBuf) -> Self {
-        Options { version: None, ram: None, mc_dir, mods: default_mods() }
+        Options { version: None, ram: None, mc_dir, mods: default_mods(), video_options: true }
     }
 }
 
@@ -705,7 +729,13 @@ pub fn install(net: &Net, cfg: &Config, opt: &Options, log: &dyn Fn(&str), progr
     mods::sync_extras(net, cfg, &game_dir, &game, log);
     let (version_id, java_major) = install_fabric(net, cfg, mc_dir, &game, log)?;
     progress(0.92);
-    write_fps_options(&game_dir, log)?;
+    if opt.video_options && !game_dir.join("options.txt").exists() {
+        let class = performance::graphics_class(&performance::detect_hardware());
+        write_first_launch_options(&game_dir, class)?;
+        log(&format!("Wrote {} video settings", class.label()));
+    } else {
+        log("Left video settings as they are");
+    }
     add_launcher_profile(mc_dir, &version_id, &game_dir, ram, java_major, log)?;
     select_swift_profile(mc_dir, &folder)?;
     progress(1.0);
@@ -739,7 +769,12 @@ pub fn status_in(root: &Path) -> Option<Status> {
 }
 
 /// Launch the installed Fabric profile using a local offline player identity.
-pub fn launch_offline(mc_dir: &Path, username: &str, ram: u32) -> Res<std::process::Child> {
+pub fn launch_offline(mc_dir: &Path, username: &str, tuning: &Tuning) -> Res<std::process::Child> {
+    spawn_game(&offline_command(mc_dir, username, tuning)?)
+}
+
+/// Everything needed to start the selected Swift profile offline, without starting it.
+pub(crate) fn offline_command(mc_dir: &Path, username: &str, tuning: &Tuning) -> Res<GameCommand> {
     use mc_launcher_core::prelude::{Account, LaunchOptions, Launcher};
 
     let valid = (3..=16).contains(&username.len())
@@ -763,35 +798,20 @@ pub fn launch_offline(mc_dir: &Path, username: &str, ram: u32) -> Res<std::proce
             ..Default::default()
         },
     ).map_err(|e| format!("Could not prepare Minecraft launch: {}", e))?;
-    add_java_args(&mut command.args, ram.clamp(2, 8));
-    // Keep the Java process hidden on Windows, but capture its output so launch failures
-    // can be diagnosed without flashing an empty java.exe console over the launcher.
-    let log_dir = game_dir(mc_dir).join("logs");
-    fs::create_dir_all(&log_dir)
-        .map_err(|e| format!("Could not create Minecraft log folder: {}", e))?;
-    let launch_log = log_dir.join("swift-launcher-launch.log");
-    let log_file = fs::File::create(&launch_log)
-        .map_err(|e| format!("Could not create launch log {}: {}", launch_log.display(), e))?;
-    let stderr_file = log_file.try_clone()
-        .map_err(|e| format!("Could not prepare launch log: {}", e))?;
-    let mut child = std::process::Command::new(&command.executable);
-    child.args(&command.args)
-        .current_dir(&command.working_dir)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::from(log_file))
-        .stderr(std::process::Stdio::from(stderr_file));
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        child.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    }
-    prefer_dedicated_gpu(child.get_program());
-    child.spawn()
-        .map_err(|e| format!("Could not start Java/Minecraft: {}. See {} for details.", e, launch_log.display()))
+    add_java_args(&mut command.args, tuning, status.java_major_version);
+    Ok(GameCommand {
+        executable: command.executable,
+        args: command.args,
+        working_dir: command.working_dir,
+        log_dir: game_dir(mc_dir).join("logs"),
+        notes: apply_first_launch_video(&game_dir(mc_dir), tuning),
+        high_priority: tuning.high_priority,
+        gpu_preference: tuning.gpu_preference,
+    })
 }
 
 /// Launch the Swift profile with a verified Microsoft Minecraft Java account.
-pub fn launch_microsoft(mc_dir: &Path, username: &str, uuid: &str, access_token: &str, ram: u32) -> Res<std::process::Child> {
+pub fn launch_microsoft(mc_dir: &Path, username: &str, uuid: &str, access_token: &str, tuning: &Tuning) -> Res<std::process::Child> {
     use mc_launcher_core::prelude::{Account, LaunchOptions, Launcher};
 
     if username.trim().is_empty() || uuid.trim().is_empty() || access_token.trim().is_empty() {
@@ -813,52 +833,100 @@ pub fn launch_microsoft(mc_dir: &Path, username: &str, uuid: &str, access_token:
             ..Default::default()
         },
     ).map_err(|e| format!("Could not prepare Minecraft launch: {}", e))?;
-    add_java_args(&mut command.args, ram.clamp(2, 8));
-    // Keep the Java process hidden on Windows, but capture its output so launch failures
-    // can be diagnosed without flashing an empty java.exe console over the launcher.
-    let log_dir = game_dir(mc_dir).join("logs");
-    fs::create_dir_all(&log_dir)
+    add_java_args(&mut command.args, tuning, status.java_major_version);
+    spawn_game(&GameCommand {
+        executable: command.executable,
+        args: command.args,
+        working_dir: command.working_dir,
+        log_dir: game_dir(mc_dir).join("logs"),
+        notes: apply_first_launch_video(&game_dir(mc_dir), tuning),
+        high_priority: tuning.high_priority,
+        gpu_preference: tuning.gpu_preference,
+    })
+}
+
+/// First-launch video settings are optional: a failure becomes a log note, never a failed launch.
+fn apply_first_launch_video(game_dir: &Path, tuning: &Tuning) -> Vec<String> {
+    let Some(class) = tuning.first_launch_video else { return Vec::new() };
+    match write_first_launch_options(game_dir, class) {
+        Ok(true) => vec![format!("Wrote {} video settings for this new profile.", class.label())],
+        Ok(false) => Vec::new(),
+        Err(e) => vec![e],
+    }
+}
+
+/// A fully prepared game command, whichever profile or account it came from.
+pub(crate) struct GameCommand {
+    pub executable: PathBuf,
+    pub args: Vec<String>,
+    pub working_dir: PathBuf,
+    /// Where the launcher writes the game's console output.
+    pub log_dir: PathBuf,
+    /// Problems with optional tweaks, recorded at the top of the launch log.
+    pub notes: Vec<String>,
+    pub high_priority: bool,
+    pub gpu_preference: bool,
+}
+
+pub const LAUNCH_LOG: &str = "swift-launcher-launch.log";
+
+/// The one place a Minecraft process is started. Java stays hidden on Windows, and its output
+/// goes to the launch log so failures can be diagnosed without a console window.
+pub(crate) fn spawn_game(game: &GameCommand) -> Res<std::process::Child> {
+    fs::create_dir_all(&game.log_dir)
         .map_err(|e| format!("Could not create Minecraft log folder: {}", e))?;
-    let launch_log = log_dir.join("swift-launcher-launch.log");
-    let log_file = fs::File::create(&launch_log)
+    let launch_log = game.log_dir.join(LAUNCH_LOG);
+    let mut log_file = fs::File::create(&launch_log)
         .map_err(|e| format!("Could not create launch log {}: {}", launch_log.display(), e))?;
+    for note in &game.notes {
+        use std::io::Write as _;
+        let _ = writeln!(log_file, "[Swift Launcher] {}", note);
+    }
+    let stdout_file = log_file.try_clone()
+        .map_err(|e| format!("Could not prepare launch log: {}", e))?;
     let stderr_file = log_file.try_clone()
         .map_err(|e| format!("Could not prepare launch log: {}", e))?;
-    let mut child = std::process::Command::new(&command.executable);
-    child.args(&command.args)
-        .current_dir(&command.working_dir)
+    let mut child = std::process::Command::new(&game.executable);
+    child.args(&game.args)
+        .current_dir(&game.working_dir)
         .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::from(log_file))
+        .stdout(std::process::Stdio::from(stdout_file))
         .stderr(std::process::Stdio::from(stderr_file));
+    let flags = winsys::game_creation_flags(game.high_priority);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        child.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        child.creation_flags(flags);
     }
-    prefer_dedicated_gpu(child.get_program());
+    #[cfg(not(windows))]
+    let _ = flags;
+    if game.gpu_preference {
+        // Optional: a failure is recorded and the game starts anyway.
+        if let Err(e) = winsys::prefer_high_performance(&game.executable, winsys::gpu_preference, winsys::set_gpu_preference) {
+            use std::io::Write as _;
+            let _ = writeln!(log_file, "[Swift Launcher] {}", e);
+        }
+    }
     child.spawn()
         .map_err(|e| format!("Could not start Java/Minecraft: {}. See {} for details.", e, launch_log.display()))
 }
 
-/// Asks Windows to run this Java on the high-performance GPU (matters on laptops with two).
-/// A choice the player already made for this file is left alone, and failure never blocks launch.
-pub(crate) fn prefer_dedicated_gpu(java: &std::ffi::OsStr) {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const KEY: &str = r"HKCU\Software\Microsoft\DirectX\UserGpuPreferences";
-        let reg = || {
-            let mut c = std::process::Command::new("reg");
-            c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-            c
-        };
-        if reg().args(["query", KEY, "/v"]).arg(java).output().map(|o| o.status.success()).unwrap_or(true) {
-            return;
+/// Removes the "High performance" GPU entries Swift made for its own Java runtimes.
+/// Choices you made with a different value are left alone.
+pub fn forget_gpu_preferences(mc_dir: &Path) -> Res<usize> {
+    let mut javas = Vec::new();
+    let mut stack = vec![mc_dir.join("runtime")];
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if matches!(path.file_name().and_then(|n| n.to_str()), Some("javaw.exe" | "java.exe")) {
+                javas.push(path);
+            }
         }
-        let _ = reg().args(["add", KEY, "/v"]).arg(java).args(["/t", "REG_SZ", "/d", "GpuPreference=2;", "/f"]).output();
     }
-    #[cfg(not(windows))]
-    let _ = java;
+    winsys::forget_with(&javas, winsys::gpu_preference, winsys::clear_gpu_preference)
 }
 
 /// The folder of the Swift profile that is currently selected.
@@ -959,6 +1027,9 @@ pub fn uninstall(mc_dir: &Path, log: &dyn Fn(&str)) -> Res<()> {
     if let Some((name, _)) = swift_profiles(mc_dir).first() {
         select_swift_profile(mc_dir, name)?;
     }
+    if let Err(e) = forget_gpu_preferences(mc_dir) {
+        log(&e);
+    }
     log("Done. Your worlds and settings in the swift folder were kept.");
     Ok(())
 }
@@ -1008,6 +1079,15 @@ mod tests {
     }
 
     #[test]
+    fn culling_extras_can_be_left_out() {
+        let all = mods_for(true);
+        let lean = mods_for(false);
+        assert!(CULLING_EXTRAS.iter().all(|s| all.iter().any(|m| m == s) && !lean.iter().any(|m| m == s)));
+        assert_eq!(all.len(), lean.len() + 2);
+        assert_eq!(lean[0], CORE_MOD);
+    }
+
+    #[test]
     fn ram_choice() {
         assert_eq!(recommended_ram_gb(32.0), 6);
         assert_eq!(recommended_ram_gb(8.0), 3);
@@ -1021,11 +1101,39 @@ mod memory_tests {
 
     #[test]
     fn memory_flags_go_before_existing_arguments() {
-        let mut args = vec![String::from("-cp"), String::from("game.jar")];
-        add_java_args(&mut args, 6);
+        let mut args = vec![String::from("-XX:+UseZGC"), String::from("-Xmx1G"), String::from("-cp"), String::from("game.jar")];
+        add_java_args(&mut args, &Tuning { ram: 6, ..Default::default() }, 21);
+        assert!(!args.iter().any(|a| a == "-XX:+UseZGC" || a == "-Xmx1G"));
         assert_eq!(args[0], "-Xms512M");
         assert_eq!(args[1], "-Xmx6G");
         assert_eq!(&args[args.len() - 2..], ["-cp", "game.jar"]);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod spawn_tests {
+    use super::*;
+
+    #[test]
+    fn spawn_game_runs_in_the_working_dir_and_logs_both_streams() {
+        let dir = env::temp_dir().join(format!("swift-spawn-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let mut child = spawn_game(&GameCommand {
+            executable: "/bin/sh".into(),
+            args: vec!["-c".into(), "pwd; echo oops >&2".into()],
+            working_dir: dir.clone(),
+            log_dir: dir.join("logs"),
+            notes: vec!["a note".into()],
+            high_priority: false,
+            gpu_preference: false,
+        }).unwrap();
+        assert!(child.wait().unwrap().success());
+        let log = fs::read_to_string(dir.join("logs").join(LAUNCH_LOG)).unwrap();
+        assert!(log.contains("oops"));
+        assert!(log.starts_with("[Swift Launcher] a note"));
+        assert!(log.contains(dir.file_name().unwrap().to_str().unwrap()));
+        fs::remove_dir_all(dir).ok();
     }
 }
 
@@ -1057,6 +1165,19 @@ mod profile_tests {
         assert_eq!(installed_status(&mc).unwrap().game_version, "1.21.1");
         assert!(select_swift_profile(&mc, "../elsewhere").is_err());
         fs::remove_dir_all(mc).ok();
+    }
+
+    #[test]
+    fn first_launch_video_settings_never_overwrite() {
+        use performance::GraphicsClass;
+        let dir = env::temp_dir().join(format!("swift-first-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(write_first_launch_options(&dir, GraphicsClass::Light), Ok(true));
+        let text = fs::read_to_string(dir.join("options.txt")).unwrap();
+        assert!(text.contains("renderDistance:5\n") && text.contains("maxFps:260\n"));
+        assert_eq!(write_first_launch_options(&dir, GraphicsClass::Heavy), Ok(false));
+        assert_eq!(fs::read_to_string(dir.join("options.txt")).unwrap(), text);
+        fs::remove_dir_all(dir).ok();
     }
 
     #[test]

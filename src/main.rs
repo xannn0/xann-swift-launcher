@@ -5,9 +5,13 @@ use eframe::egui::{self, Color32, RichText};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::process::Child;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::thread;
 use swift_core::auth::{self, MicrosoftAccount};
+use swift_core::benchmark;
+use swift_core::game_watch::{self, AfterLaunch, RunningGame};
 use swift_core::mods::{self, Extra, ModHit};
 use swift_core::settings::{self, Settings};
 use swift_core::update::{self, Release, Source, Staged};
@@ -31,6 +35,9 @@ enum Msg {
     Progress(f32),
     Finished { what: Task, result: Res<()> },
     Launched(Res<Child>),
+    GameExited { id: u64, result: Res<()> },
+    BenchmarkStatus(String),
+    BenchmarkDone(Res<benchmark::Report>),
     Checked(Res<Option<Release>>),
     DownloadProgress(u64, u64),
     Staged(Res<Staged>),
@@ -53,6 +60,7 @@ enum Task {
     Install,
     Remove,
     Launch,
+    Benchmark,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -121,7 +129,15 @@ struct App {
     hardware: performance::Hardware,
     mods: Vec<ModChoice>,
     busy: Option<Task>,
-    game_process: Option<Child>,
+    game: Option<RunningGame>,
+    /// Numbers each launch so a late exit message from an earlier game is ignored.
+    game_id: u64,
+    minimized_for_game: bool,
+    /// Set while a benchmark runs: the cancel flag and its thread.
+    bench: Option<(Arc<AtomicBool>, thread::JoinHandle<()>)>,
+    bench_world: Option<String>,
+    bench_note: Option<(bool, String)>,
+    presentmon_input: String,
     progress: f32,
     log: Vec<String>,
     last_error: Option<String>,
@@ -219,9 +235,15 @@ impl App {
             recommended_ram,
             memory,
             hardware,
-            mods: MODS.iter().map(|m| ModChoice { slug: m.0, label: m.1, about: m.2, on: true }).collect(),
+            mods: MODS.iter().map(|m| ModChoice { slug: m.0, label: m.1, about: m.2, on: settings.culling_extras || !CULLING_EXTRAS.contains(&m.0) }).collect(),
             busy: None,
-            game_process: None,
+            game: None,
+            game_id: 0,
+            minimized_for_game: false,
+            bench: None,
+            bench_world: None,
+            bench_note: None,
+            presentmon_input: settings.presentmon_path.clone().unwrap_or_default(),
             progress: 0.0,
             log: Vec::new(),
             last_error: None,
@@ -414,6 +436,7 @@ impl App {
         opt.version = Some(version);
         opt.ram = Some(self.ram);
         self.remember_choices();
+        opt.video_options = self.settings.first_launch_video;
         opt.mods = self.mods.iter().filter(|m| m.on).map(|m| m.slug.to_string()).collect();
         self.settings.active_pack = None;
         let _ = settings::save(&self.settings);
@@ -454,13 +477,20 @@ impl App {
         }
     }
 
+    /// The Java version the selected profile runs on (21 before anything is installed).
+    fn profile_java(&self) -> u32 {
+        self.active_pack().map(|p| p.java_major)
+            .or_else(|| self.status.as_ref().map(|s| s.java_major_version))
+            .unwrap_or(21)
+    }
+
     fn profile_game(&self) -> String {
         self.active_pack().map(|p| p.minecraft_version).unwrap_or_else(|| self.target_game())
     }
 
     /// Switching is blocked while something is running or writing into a profile.
     fn can_switch(&self) -> bool {
-        self.busy.is_none() && self.game_process.is_none() && self.mod_busy.is_none()
+        self.busy.is_none() && self.game.is_none() && self.mod_busy.is_none()
             && self.resource_busy.is_none() && self.modpack_busy.is_none()
     }
 
@@ -521,13 +551,21 @@ impl App {
         let account = self.microsoft_account.clone();
         let ram = self.ram;
         self.remember_choices();
+        let mut tuning = Tuning::from_settings(&self.settings, ram);
+        if self.settings.first_launch_video {
+            tuning.first_launch_video = Some(performance::graphics_class(&self.hardware));
+        }
+        if let Some(status) = &self.status {
+            let machine = benchmark::Machine::detect(&self.hardware, status.java_major_version, &status.game_version);
+            tuning.jvm = benchmark::profile_for_launch(self.settings.use_benchmarked, tuning.jvm, &benchmark::results_path(), &machine);
+        }
         let dir = self.mc_dir.clone();
         self.begin(Task::Launch);
         let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
         thread::spawn(move || {
             let result = match account {
-                Some(account) => launch_microsoft(&dir, &account.username, &account.uuid, &account.access_token, ram),
-                None => launch_offline(&dir, &username, ram),
+                Some(account) => launch_microsoft(&dir, &account.username, &account.uuid, &account.access_token, &tuning),
+                None => launch_offline(&dir, &username, &tuning),
             };
             let _ = tx.send(Msg::Launched(result));
             ctx.request_repaint();
@@ -546,11 +584,77 @@ impl App {
 
     fn stop_game(&mut self) {
         self.confirm_stop = false;
-        if let Some(mut child) = self.game_process.take() {
-            match child.kill() {
-                Ok(()) => { let _ = child.wait(); self.log.push("Minecraft stopped.".into()); }
-                Err(e) => { self.last_error = Some(format!("Could not stop Minecraft: {}", e)); self.game_process = Some(child); }
+        if let Some(game) = self.game.take() {
+            match game.stop() {
+                Ok(()) => self.log.push("Minecraft stopped.".into()),
+                Err(e) => { self.last_error = Some(e); self.game = Some(game); }
             }
+        }
+    }
+
+    /// Watches a freshly started game and applies the "after Minecraft starts" choice.
+    fn game_started(&mut self, child: Child) {
+        self.game_id += 1;
+        let id = self.game_id;
+        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+        self.game = Some(RunningGame::watch(child, move |result| {
+            let _ = tx.send(Msg::GameExited { id, result });
+            ctx.request_repaint();
+        }));
+        match game_watch::action_after_launch(self.settings.after_launch, true) {
+            AfterLaunch::KeepOpen => {}
+            AfterLaunch::Minimize => {
+                self.minimized_for_game = true;
+                self.ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+            }
+            AfterLaunch::Close => self.ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+        }
+    }
+
+    fn game_ended(&mut self) {
+        self.game = None;
+        self.confirm_stop = false;
+        if std::mem::take(&mut self.minimized_for_game) {
+            self.ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            self.ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
+    }
+
+    fn start_benchmark(&mut self) {
+        if self.busy.is_some() || self.game.is_some() || self.active_pack().is_some() {
+            return;
+        }
+        self.remember_choices();
+        let request = benchmark::Request {
+            mc_dir: self.mc_dir.clone(),
+            world: self.bench_world.clone(),
+            presentmon: self.settings.presentmon_path.as_ref().map(PathBuf::from),
+            capture_seconds: benchmark::DEFAULT_CAPTURE_SECONDS,
+            username: self.offline_username.clone(),
+            tuning: Tuning::from_settings(&self.settings, self.ram),
+        };
+        self.begin(Task::Benchmark);
+        self.bench_note = Some((true, "Starting...".into()));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let flag = cancel.clone();
+        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+        let worker = thread::spawn(move || {
+            let (t, c) = (tx.clone(), ctx.clone());
+            let status = move |m: &str| {
+                let _ = t.send(Msg::BenchmarkStatus(m.to_string()));
+                c.request_repaint();
+            };
+            let result = benchmark::run(&request, &flag, &status);
+            let _ = tx.send(Msg::BenchmarkDone(result));
+            ctx.request_repaint();
+        });
+        self.bench = Some((cancel, worker));
+    }
+
+    fn cancel_benchmark(&mut self) {
+        if let Some((cancel, _)) = &self.bench {
+            cancel.store(true, Ordering::SeqCst);
+            self.bench_note = Some((true, "Cancelling...".into()));
         }
     }
 
@@ -741,12 +845,27 @@ impl App {
                         }
                     }
                 }
+                Msg::GameExited { id, result } => {
+                    if id == self.game_id && self.game.is_some() {
+                        if let Err(e) = result { self.last_error = Some(e); }
+                        self.game_ended();
+                    }
+                }
+                Msg::BenchmarkStatus(line) => self.bench_note = Some((true, line)),
+                Msg::BenchmarkDone(result) => {
+                    self.bench = None;
+                    self.busy = None;
+                    self.bench_note = Some(match result {
+                        Ok(report) => (true, report.table()),
+                        Err(e) => (false, e),
+                    });
+                }
                 Msg::Log(l) => self.log.push(l),
                 Msg::Progress(p) => self.progress = p,
                 Msg::Launched(result) => {
                     self.busy = None;
                     match result {
-                        Ok(child) => { self.game_process = Some(child); self.last_error = None; }
+                        Ok(child) => { self.last_error = None; self.game_started(child); }
                         Err(e) => { self.last_error = Some(e.clone()); self.log.push(format!("Error: {}", e)); }
                     }
                 }
@@ -789,25 +908,6 @@ impl App {
                     self.upd_error = Some(e);
                 }
             }
-        }
-        let mut exited = false;
-        if let Some(child) = self.game_process.as_mut() {
-            match child.try_wait() {
-                Ok(Some(_)) => exited = true,
-                Ok(None) => {}
-                Err(e) => {
-                    self.last_error = Some(format!("Could not monitor Minecraft: {}", e));
-                    exited = true;
-                }
-            }
-        }
-        if exited {
-            self.game_process = None;
-            self.confirm_stop = false;
-            self.ctx.request_repaint();
-        } else if self.game_process.is_some() {
-            // Keep checking the child even when the launcher is otherwise idle.
-            self.ctx.request_repaint_after(std::time::Duration::from_millis(500));
         }
     }
 
@@ -1184,7 +1284,7 @@ impl App {
             }
             let text = if self.confirm_remove { "Click again to confirm" } else { "Remove Swift" };
             let color = if self.confirm_remove { BAD } else { TEXT };
-            let resp = ui.add_enabled(!busy && self.active_pack().is_none() && self.game_process.is_none() && (self.status.is_some() || self.confirm_remove), egui::Button::new(RichText::new(text).color(color)));
+            let resp = ui.add_enabled(!busy && self.active_pack().is_none() && self.game.is_none() && (self.status.is_some() || self.confirm_remove), egui::Button::new(RichText::new(text).color(color)));
             if resp.clicked() {
                 if self.confirm_remove {
                     self.start_remove();
@@ -1372,7 +1472,7 @@ impl App {
     }
 
     fn start_modpack_remove(&mut self, pack: modpacks::InstalledModpack) {
-        if self.modpack_busy.is_some() || self.game_process.is_some() { return; }
+        if self.modpack_busy.is_some() || self.game.is_some() { return; }
         self.modpack_busy = Some(pack.slug.clone());
         self.modpack_activity = Some(format!("Removing {}...", pack.title));
         self.modpack_error = None;
@@ -1386,7 +1486,7 @@ impl App {
     }
 
     fn start_modpack_launch(&mut self, pack: modpacks::InstalledModpack) {
-        if self.busy.is_some() || self.game_process.is_some() { return; }
+        if self.busy.is_some() || self.game.is_some() { return; }
         if self.can_switch() {
             self.select_pack(Some(Self::pack_key(&pack)));
         }
@@ -1394,11 +1494,12 @@ impl App {
         let account = self.microsoft_account.clone();
         let ram = self.ram;
         self.remember_choices();
+        let tuning = Tuning::from_settings(&self.settings, ram);
         let mc_dir = self.mc_dir.clone();
         self.begin(Task::Launch);
         let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
         thread::spawn(move || {
-            let result = modpacks::launch(&mc_dir, &pack, &username, account.as_ref(), ram);
+            let result = modpacks::launch(&mc_dir, &pack, &username, account.as_ref(), &tuning);
             let _ = tx.send(Msg::Launched(result));
             ctx.request_repaint();
         });
@@ -1437,13 +1538,13 @@ impl App {
                             ui.label(RichText::new(format!("{} · {} · {}", pack.minecraft_version, pack.loader, pack.loader_version)).color(MUTED).small());
                         });
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.add_enabled(self.busy.is_none() && self.game_process.is_none(), egui::Button::new("Play").fill(ACCENT).corner_radius(8)).clicked() {
+                            if ui.add_enabled(self.busy.is_none() && self.game.is_none(), egui::Button::new("Play").fill(ACCENT).corner_radius(8)).clicked() {
                                 launch = Some(pack.clone());
                             }
                             let key = format!("{}-{}", pack.slug, pack.minecraft_version);
                             let asking = self.confirm_pack_remove.as_ref() == Some(&key);
                             let label = if asking { "Delete pack and its worlds" } else { "Remove" };
-                            let idle = self.busy.is_none() && self.modpack_busy.is_none() && self.game_process.is_none();
+                            let idle = self.busy.is_none() && self.modpack_busy.is_none() && self.game.is_none();
                             if ui.add_enabled(idle, egui::Button::new(RichText::new(label).color(if asking { BAD } else { TEXT }))).clicked() {
                                 if asking {
                                     self.confirm_pack_remove = None;
@@ -1666,7 +1767,10 @@ impl App {
         let mut reset = false;
         let mut tier_tuning = self.settings.tier_tuning;
         let mut tier_changed = false;
-        let mut jvm_preview = performance::jvm_arguments(self.ram).join("\n");
+        let java_major = self.profile_java();
+        let mut jvm_profile = self.settings.jvm_profile;
+        let mut jvm_changed = false;
+        let mut jvm_preview = performance::build_jvm_args(jvm_profile, self.ram, java_major).join("\n");
         let recommended = self.recommended_ram;
         card(ui, Some("Memory and JVM"), |ui| {
             if ui.checkbox(&mut tier_tuning, "Use CPU/GPU hardware tier for recommendations").changed() {
@@ -1687,6 +1791,19 @@ impl App {
                 reset = true;
             }
             ui.separator();
+            ui.label(RichText::new("Garbage collector").strong().color(TEXT));
+            ui.horizontal_wrapped(|ui| {
+                for p in performance::JvmProfile::ALL {
+                    let usable = p != performance::JvmProfile::GenerationalZgc || performance::zgc_available(java_major);
+                    if ui.add_enabled(usable, egui::RadioButton::new(jvm_profile == p, p.label())).clicked() {
+                        jvm_profile = p;
+                        jvm_changed = true;
+                    }
+                }
+            });
+            if !performance::zgc_available(java_major) {
+                ui.label(RichText::new(format!("Generational ZGC needs Java 21; this profile uses Java {}.", java_major)).color(MUTED).small());
+            }
             ui.label(RichText::new("Generated JVM arguments").strong().color(TEXT));
             ui.add(egui::TextEdit::multiline(&mut jvm_preview)
                 .desired_rows(4)
@@ -1694,6 +1811,10 @@ impl App {
                 .interactive(false));
         });
 
+        if jvm_changed {
+            self.settings.jvm_profile = jvm_profile;
+            let _ = settings::save(&self.settings);
+        }
         self.ram = ram_value.clamp(2, 8);
         if tier_changed {
             self.settings.tier_tuning = tier_tuning;
@@ -1709,8 +1830,9 @@ impl App {
             let _ = settings::save(&self.settings);
         }
         let class = performance::graphics_class(&self.hardware);
-        let game_running = self.game_process.is_some();
+        let game_running = self.game.is_some();
         let mut apply_fps = false;
+        let mut video_changed = false;
         let fps_note = self.fps_profile_note.clone();
         card(ui, Some("FPS graphics profile"), |ui| {
             ui.label(format!("Detected class: {}. Lowers render distance, particles, shadows and smooth lighting to cut GPU work.", class.label()));
@@ -1721,10 +1843,15 @@ impl App {
             if game_running {
                 ui.label(RichText::new("Close Minecraft first; it rewrites these settings when it exits.").color(WARN));
             }
+            video_changed = ui.checkbox(&mut self.settings.first_launch_video,
+                "Set these automatically for a new profile (never overwrites options.txt)").changed();
             if let Some((good, text)) = &fps_note {
                 ui.label(RichText::new(text).color(if *good { ACCENT } else { WARN }));
             }
         });
+        if video_changed {
+            let _ = settings::save(&self.settings);
+        }
         if apply_fps {
             let result = apply_video_options(&game_dir(&self.mc_dir), &performance::fps_graphics_options(class));
             self.fps_profile_note = Some(match result {
@@ -1732,10 +1859,117 @@ impl App {
                 Err(e) => (false, e),
             });
         }
+        let mut extras_changed = false;
+        card(ui, Some("Extra performance mods"), |ui| {
+            extras_changed = ui.checkbox(&mut self.settings.culling_extras, "Include More Culling and Sodium Extra").changed();
+            ui.label(RichText::new("Takes effect the next time you click Install. Versions without a build are skipped.").color(MUTED).small());
+        });
+        if extras_changed {
+            let on = self.settings.culling_extras;
+            for m in self.mods.iter_mut().filter(|m| CULLING_EXTRAS.contains(&m.slug)) {
+                m.on = on;
+            }
+            let _ = settings::save(&self.settings);
+        }
+        let mut play_changed = false;
+        card(ui, Some("While Minecraft runs"), |ui| {
+            play_changed |= ui.checkbox(&mut self.settings.pause_while_playing,
+                "Pause animations and background polling while Minecraft runs").changed();
+            ui.horizontal_wrapped(|ui| {
+                ui.label("After Minecraft starts");
+                for choice in AfterLaunch::ALL {
+                    play_changed |= ui.radio_value(&mut self.settings.after_launch, choice, choice.label()).changed();
+                }
+            });
+            if self.settings.after_launch == AfterLaunch::Close {
+                ui.label(RichText::new("After closing, Swift can no longer track or stop the game. The game keeps running.").color(WARN));
+            }
+        });
+        if play_changed {
+            let _ = settings::save(&self.settings);
+        }
+        let (mut priority_changed, mut gpu_changed) = (false, false);
+        card(ui, Some("Windows tweaks"), |ui| {
+            priority_changed = ui.checkbox(&mut self.settings.high_priority, "Run Minecraft with high CPU priority").changed();
+            gpu_changed = ui.checkbox(&mut self.settings.gpu_preference, "Ask Windows to use the high-performance GPU").changed();
+            ui.label(RichText::new("Applies from the next launch. High priority can make other apps feel slower. Turning the GPU option off removes the entries Swift added.").color(MUTED).small());
+        });
+        if gpu_changed && !self.settings.gpu_preference {
+            if let Err(e) = forget_gpu_preferences(&self.mc_dir) {
+                self.last_error = Some(e.clone());
+                self.log.push(e);
+            }
+        }
+        if priority_changed || gpu_changed {
+            let _ = settings::save(&self.settings);
+        }
+        self.benchmark_card(ui);
         card(ui, Some("What this changes"), |ui| {
-            ui.label("Swift selects a sensible Java heap size and applies a small set of broadly compatible G1 garbage-collector options.");
+            ui.label("Swift selects a sensible Java heap size and applies the garbage-collector options chosen above.");
             ui.label(RichText::new("JVM tuning can help memory behavior and reduce avoidable pauses, but it cannot guarantee 300+ FPS. Frame rate depends heavily on the CPU, GPU, resolution, render distance, world, and installed mods.").color(MUTED));
         });
+    }
+
+    fn benchmark_card(&mut self, ui: &mut egui::Ui) {
+        let running = self.bench.is_some();
+        let modpack = self.active_pack().is_some();
+        let worlds = benchmark::worlds(&game_dir(&self.mc_dir));
+        let ready = self.busy.is_none() && self.game.is_none() && !modpack && self.status.is_some();
+        let (mut save, mut start, mut cancel) = (false, false, false);
+        card(ui, Some("Benchmark"), |ui| {
+            ui.label("Runs each garbage collector in one of your worlds and records average FPS and 1% low (the average FPS of the slowest 1% of frames).");
+            ui.label(RichText::new(benchmark::NOTES).color(MUTED).small());
+            ui.horizontal_wrapped(|ui| {
+                ui.label("PresentMon path");
+                let edit = ui.add_enabled(!running, egui::TextEdit::singleline(&mut self.presentmon_input)
+                    .desired_width(360.0).hint_text("empty = look in the launcher data folder"));
+                if edit.lost_focus() {
+                    let path = self.presentmon_input.trim().trim_matches('"').to_string();
+                    let path = (!path.is_empty()).then_some(path);
+                    if path != self.settings.presentmon_path {
+                        self.settings.presentmon_path = path;
+                        save = true;
+                    }
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.label("World");
+                let shown = self.bench_world.clone().filter(|w| worlds.contains(w))
+                    .or_else(|| worlds.first().cloned());
+                egui::ComboBox::from_id_salt("bench-world").width(240.0)
+                    .selected_text(shown.unwrap_or_else(|| "no worlds yet".into()))
+                    .show_ui(ui, |ui| {
+                        for w in &worlds {
+                            ui.selectable_value(&mut self.bench_world, Some(w.clone()), w);
+                        }
+                    });
+            });
+            save |= ui.checkbox(&mut self.settings.use_benchmarked, "Use my benchmarked flags").changed();
+            ui.label(RichText::new("Applies to the Swift profile when a saved result matches this computer, Java and Minecraft version.").color(MUTED).small());
+            ui.horizontal(|ui| {
+                start = ui.add_enabled(ready, egui::Button::new("Run benchmark")).clicked();
+                if running {
+                    cancel = ui.button("Cancel").clicked();
+                }
+            });
+            if modpack {
+                ui.label(RichText::new("Select a Swift profile to run a benchmark.").color(WARN));
+            }
+            if let Some((good, text)) = &self.bench_note {
+                ui.label(RichText::new(text).monospace().color(if *good { ACCENT } else { WARN }));
+            }
+        });
+        if save {
+            let _ = settings::save(&self.settings);
+        }
+        if start {
+            // Drop a selection that belonged to another profile.
+            self.bench_world = self.bench_world.take().filter(|w| worlds.contains(w));
+            self.start_benchmark();
+        }
+        if cancel {
+            self.cancel_benchmark();
+        }
     }
 
     fn settings_page(&mut self, ui: &mut egui::Ui) {
@@ -1945,8 +2179,21 @@ impl App {
 }
 
 impl eframe::App for App {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    /// Also runs while the window is minimized, which `ui` does not.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.drain();
+        design::set_paused(ctx, !game_watch::should_animate(self.settings.pause_while_playing, self.game.is_some() || self.bench.is_some()));
+    }
+
+    /// Closing the launcher must not leave a benchmark's game or PresentMon running.
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if let Some((cancel, worker)) = self.bench.take() {
+            cancel.store(true, Ordering::SeqCst);
+            let _ = worker.join();
+        }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.fit_window(&ctx);
         if self.page == Page::Mods { self.ensure_mods(); }

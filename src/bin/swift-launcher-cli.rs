@@ -4,6 +4,8 @@ use std::env;
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 use swift_core::*;
+use swift_core::{benchmark, settings};
+use std::sync::atomic::AtomicBool;
 
 fn usage() -> String {
     format!(
@@ -12,7 +14,11 @@ fn usage() -> String {
          OPTIONS:\n  -v, --version <MC>   Minecraft version, e.g. 1.21.4 (default: newest supported)\n  \
          -r, --ram <2-8>      RAM in GB (default: chosen from your system)\n  \
          -l, --list           list supported Minecraft versions\n  \
-         -y, --yes            do not ask questions\n      --uninstall      remove the Swift profile and its mods\n  \
+         -y, --yes            do not ask questions\n  \
+         --benchmark          compare JVM flag sets with PresentMon and save the best\n  \
+         --world <NAME>       benchmark world (default: most recently played)\n  \
+         --presentmon <PATH>  path to the PresentMon console application\n  \
+         --seconds <N>        seconds recorded per flag set, 5-600 (default: 30)\n      --uninstall      remove the Swift profile and its mods\n  \
          -h, --help           show this help",
         name = APP_NAME,
         ver = APP_VERSION
@@ -26,10 +32,15 @@ struct Args {
     yes: bool,
     uninstall: bool,
     mc_dir: Option<PathBuf>,
+    benchmark: bool,
+    world: Option<String>,
+    presentmon: Option<PathBuf>,
+    seconds: Option<u64>,
 }
 
 fn parse_args() -> Res<Option<Args>> {
-    let mut a = Args { version: None, ram: None, list: false, yes: false, uninstall: false, mc_dir: None };
+    let mut a = Args { version: None, ram: None, list: false, yes: false, uninstall: false, mc_dir: None,
+        benchmark: false, world: None, presentmon: None, seconds: None };
     let mut it = env::args().skip(1);
     while let Some(arg) = it.next() {
         let mut value = |name: &str| it.next().ok_or_else(|| format!("{} needs a value", name));
@@ -41,6 +52,16 @@ fn parse_args() -> Res<Option<Args>> {
             "-l" | "--list" => a.list = true,
             "-y" | "--yes" => a.yes = true,
             "--uninstall" => a.uninstall = true,
+            "--benchmark" => a.benchmark = true,
+            "--world" => a.world = Some(value("--world")?),
+            "--presentmon" => a.presentmon = Some(PathBuf::from(value("--presentmon")?)),
+            "--seconds" => {
+                let n: u64 = value("--seconds")?.parse().map_err(|_| "--seconds must be a number from 5 to 600".to_string())?;
+                if !(5..=600).contains(&n) {
+                    return Err("--seconds must be a number from 5 to 600".into());
+                }
+                a.seconds = Some(n);
+            }
             "-v" | "--version" => a.version = Some(value("--version")?),
             "-r" | "--ram" => {
                 let r: u32 = value("--ram")?.parse().map_err(|_| "--ram must be a number from 2 to 8".to_string())?;
@@ -85,10 +106,31 @@ fn run() -> Res<bool> {
         return Ok(false);
     }
 
+    if args.benchmark {
+        let saved = settings::load();
+        let ram = args.ram.or(saved.ram_gb).unwrap_or_else(performance::default_ram_gb);
+        let request = benchmark::Request {
+            mc_dir: mc_dir.clone(),
+            world: args.world.clone(),
+            presentmon: args.presentmon.clone().or_else(|| saved.presentmon_path.as_ref().map(PathBuf::from)),
+            capture_seconds: args.seconds.unwrap_or(benchmark::DEFAULT_CAPTURE_SECONDS),
+            username: saved.player_name.clone(),
+            tuning: Tuning::from_settings(&saved, ram),
+        };
+        println!("{}\n", benchmark::NOTES);
+        let report = benchmark::run(&request, &AtomicBool::new(false), &log)?;
+        println!("\n{}", report.table());
+        println!("Saved. Turn on \"Use my benchmarked flags\" on the Performance page to use {}.", report.best.label());
+        return Ok(false);
+    }
+
     let interactive = !args.yes && args.version.is_none() && args.ram.is_none();
     let mut opt = Options::new(mc_dir.clone());
     opt.version = args.version.clone();
     opt.ram = args.ram;
+    let saved = settings::load();
+    opt.mods = mods_for(saved.culling_extras);
+    opt.video_options = saved.first_launch_video;
 
     if interactive {
         println!("{} {}\nMinecraft folder: {}\n", APP_NAME, APP_VERSION, mc_dir.display());

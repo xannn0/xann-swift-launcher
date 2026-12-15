@@ -27,7 +27,30 @@ The current Stage 1 account mode creates a local offline player identity. It is 
 
 The Performance page detects installed and currently available system RAM, then recommends a conservative Minecraft heap size. Automatic mode refreshes the recommendation when you install or launch a game; manual RAM allocation remains available. Swift previews and applies a small set of broadly compatible JVM memory and G1 garbage-collector arguments.
 
+- Automatic heap size follows your hardware tier (entry-level, balanced or high-performance).
+
+- Benchmark (Performance page, or `swift-launcher-cli --benchmark`): runs each flag set in one of your worlds, records average FPS and 1% low, and can reuse the winner. See [Benchmarking](#benchmarking).
+- While Minecraft runs, the launcher waits for the game to exit instead of polling it from the window, and (by default) stops its animations. It can stay open, minimize until the game exits, or close; after closing it can no longer track or stop the game.
+- Windows tweaks: the game can run at high CPU priority (off by default) and is set to the high-performance GPU unless you already chose one in Windows (on by default).
+- A new Swift profile starts with video settings matched to its hardware tier and GPU age. An existing `options.txt` is never overwritten, and modpacks keep their own defaults.
+- More Culling and Sodium Extra are part of the Fabric performance mod set (can be turned off on the Performance page).
+- Three selectable JVM flag sets: conservative G1 (default), tuned G1, and generational ZGC on Java 21 or newer. On older Java, ZGC falls back to tuned G1.
+- Every profile (vanilla-account, offline and modpack) starts through one code path, so launch settings apply the same way everywhere.
+
 JVM tuning cannot guarantee a specific FPS. Actual frame rate depends on the player's CPU, GPU, resolution, Minecraft version, world, render distance, and mods. Swift's performance mods (including Sodium and Lithium) handle graphics and game-logic optimization separately from JVM memory settings.
+
+## Benchmarking
+
+Swift compares conservative G1, tuned G1 and (on Java 21+) generational ZGC with the same heap. For each set it opens your world, waits 45 seconds, records 30 seconds of frame times and closes the game.
+
+- **You provide PresentMon.** Download the console application from [GameTechDev/PresentMon](https://github.com/GameTechDev/PresentMon/releases) and set its path on the Performance page, or put the `.exe` in the launcher data folder. Swift never downloads it.
+- **Permissions.** Recording needs your account in the "Performance Log Users" group, or administrator rights. Swift never elevates itself.
+- **Requirements.** Minecraft 1.20 or later, a Swift profile (not a modpack), and a singleplayer world. Use a test world, because the game is force-closed after each run.
+- **1% low** is the average FPS of the slowest 1% of frames. The best set has the highest 1% low, then the highest average FPS.
+- **Limits.** Keep the game window focused. A standing-still scene mostly measures frame-time stability, not the full effect of the garbage collector. Minecraft uses OpenGL, so PresentMon reports its runtime as "Other". A frame cap or v-sync hides differences.
+- Results are kept per computer (CPU, RAM, GPU, Java and Minecraft version) in `benchmarks.json` in the launcher data folder.
+
+    swift-launcher-cli --benchmark [--world NAME] [--presentmon PATH] [--seconds N]
 
 ## Supported versions and mods
 

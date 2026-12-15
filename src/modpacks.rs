@@ -236,7 +236,7 @@ pub fn install(net: &Net, cfg: &Config, mc_dir: &Path, slug: &str, title: &str, 
 
 /// Launches an installed modpack with an isolated game directory, using the signed-in Microsoft
 /// account if there is one and a local offline identity otherwise.
-pub fn launch(mc_dir: &Path, pack: &InstalledModpack, username: &str, microsoft: Option<&crate::auth::MicrosoftAccount>, ram: u32) -> Res<std::process::Child> {
+pub fn launch(mc_dir: &Path, pack: &InstalledModpack, username: &str, microsoft: Option<&crate::auth::MicrosoftAccount>, tuning: &Tuning) -> Res<std::process::Child> {
     use mc_launcher_core::prelude::{Account, LaunchOptions, Launcher};
     let valid = (3..=16).contains(&username.len())
         && username.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
@@ -260,24 +260,17 @@ pub fn launch(mc_dir: &Path, pack: &InstalledModpack, username: &str, microsoft:
             ..Default::default()
         },
     ).map_err(|e| format!("Could not prepare modpack launch: {}", e))?;
-    add_java_args(&mut command.args, ram.clamp(2, 8));
-    let logs = instance.join("logs");
-    fs::create_dir_all(&logs).map_err(|e| format!("Could not create modpack log folder: {}", e))?;
-    let log_file = fs::File::create(logs.join("swift-launcher-launch.log"))
-        .map_err(|e| format!("Could not create modpack launch log: {}", e))?;
-    let stderr = log_file.try_clone().map_err(|e| e.to_string())?;
-    let mut child = std::process::Command::new(&command.executable);
-    child.args(&command.args).current_dir(&command.working_dir)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::from(log_file))
-        .stderr(std::process::Stdio::from(stderr));
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        child.creation_flags(0x0800_0000);
-    }
-    crate::prefer_dedicated_gpu(child.get_program());
-    child.spawn().map_err(|e| format!("Could not start modpack: {}", e))
+    add_java_args(&mut command.args, tuning, pack.java_major);
+    spawn_game(&GameCommand {
+        executable: command.executable,
+        args: command.args,
+        working_dir: command.working_dir,
+        log_dir: instance.join("logs"),
+        // Modpacks often ship their own defaults, so no video settings are written for them.
+        notes: Vec::new(),
+        high_priority: tuning.high_priority,
+        gpu_preference: tuning.gpu_preference,
+    })
 }
 
 /// Removes only a verified Swift-managed instance; unrelated folders are never deleted.
