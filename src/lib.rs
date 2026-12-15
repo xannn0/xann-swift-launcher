@@ -17,6 +17,7 @@ pub mod performance;
 pub mod resource_packs;
 pub mod settings;
 pub mod update;
+pub mod winsys;
 
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256, Sha512};
@@ -183,11 +184,16 @@ pub struct Tuning {
     pub jvm: performance::JvmProfile,
     /// Video settings to give a Swift profile that has no options.txt yet.
     pub first_launch_video: Option<performance::GraphicsClass>,
+    /// Start the game with high CPU priority (Windows).
+    pub high_priority: bool,
+    /// Ask Windows to use the high-performance GPU for the game's Java (Windows).
+    pub gpu_preference: bool,
 }
 
 impl Tuning {
     pub fn from_settings(settings: &settings::Settings, ram: u32) -> Self {
-        Tuning { ram, jvm: settings.jvm_profile, first_launch_video: None }
+        Tuning { ram, jvm: settings.jvm_profile, first_launch_video: None,
+            high_priority: settings.high_priority, gpu_preference: settings.gpu_preference }
     }
 }
 
@@ -792,6 +798,8 @@ pub fn launch_offline(mc_dir: &Path, username: &str, tuning: &Tuning) -> Res<std
         working_dir: command.working_dir,
         log_dir: game_dir(mc_dir).join("logs"),
         notes: apply_first_launch_video(&game_dir(mc_dir), tuning),
+        high_priority: tuning.high_priority,
+        gpu_preference: tuning.gpu_preference,
     })
 }
 
@@ -825,6 +833,8 @@ pub fn launch_microsoft(mc_dir: &Path, username: &str, uuid: &str, access_token:
         working_dir: command.working_dir,
         log_dir: game_dir(mc_dir).join("logs"),
         notes: apply_first_launch_video(&game_dir(mc_dir), tuning),
+        high_priority: tuning.high_priority,
+        gpu_preference: tuning.gpu_preference,
     })
 }
 
@@ -847,6 +857,8 @@ pub(crate) struct GameCommand {
     pub log_dir: PathBuf,
     /// Problems with optional tweaks, recorded at the top of the launch log.
     pub notes: Vec<String>,
+    pub high_priority: bool,
+    pub gpu_preference: bool,
 }
 
 pub const LAUNCH_LOG: &str = "swift-launcher-launch.log";
@@ -863,43 +875,51 @@ pub(crate) fn spawn_game(game: &GameCommand) -> Res<std::process::Child> {
         use std::io::Write as _;
         let _ = writeln!(log_file, "[Swift Launcher] {}", note);
     }
+    let stdout_file = log_file.try_clone()
+        .map_err(|e| format!("Could not prepare launch log: {}", e))?;
     let stderr_file = log_file.try_clone()
         .map_err(|e| format!("Could not prepare launch log: {}", e))?;
     let mut child = std::process::Command::new(&game.executable);
     child.args(&game.args)
         .current_dir(&game.working_dir)
         .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::from(log_file))
+        .stdout(std::process::Stdio::from(stdout_file))
         .stderr(std::process::Stdio::from(stderr_file));
+    let flags = winsys::game_creation_flags(game.high_priority);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        child.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        child.creation_flags(flags);
     }
-    prefer_dedicated_gpu(child.get_program());
+    #[cfg(not(windows))]
+    let _ = flags;
+    if game.gpu_preference {
+        // Optional: a failure is recorded and the game starts anyway.
+        if let Err(e) = winsys::prefer_high_performance(&game.executable, winsys::gpu_preference, winsys::set_gpu_preference) {
+            use std::io::Write as _;
+            let _ = writeln!(log_file, "[Swift Launcher] {}", e);
+        }
+    }
     child.spawn()
         .map_err(|e| format!("Could not start Java/Minecraft: {}. See {} for details.", e, launch_log.display()))
 }
 
-/// Asks Windows to run this Java on the high-performance GPU (matters on laptops with two).
-/// A choice the player already made for this file is left alone, and failure never blocks launch.
-fn prefer_dedicated_gpu(java: &std::ffi::OsStr) {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const KEY: &str = r"HKCU\Software\Microsoft\DirectX\UserGpuPreferences";
-        let reg = || {
-            let mut c = std::process::Command::new("reg");
-            c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-            c
-        };
-        if reg().args(["query", KEY, "/v"]).arg(java).output().map(|o| o.status.success()).unwrap_or(true) {
-            return;
+/// Removes the "High performance" GPU entries Swift made for its own Java runtimes.
+/// Choices you made with a different value are left alone.
+pub fn forget_gpu_preferences(mc_dir: &Path) -> Res<usize> {
+    let mut javas = Vec::new();
+    let mut stack = vec![mc_dir.join("runtime")];
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if matches!(path.file_name().and_then(|n| n.to_str()), Some("javaw.exe" | "java.exe")) {
+                javas.push(path);
+            }
         }
-        let _ = reg().args(["add", KEY, "/v"]).arg(java).args(["/t", "REG_SZ", "/d", "GpuPreference=2;", "/f"]).output();
     }
-    #[cfg(not(windows))]
-    let _ = java;
+    winsys::forget_with(&javas, winsys::gpu_preference, winsys::clear_gpu_preference)
 }
 
 /// The folder of the Swift profile that is currently selected.
@@ -1000,6 +1020,9 @@ pub fn uninstall(mc_dir: &Path, log: &dyn Fn(&str)) -> Res<()> {
     if let Some((name, _)) = swift_profiles(mc_dir).first() {
         select_swift_profile(mc_dir, name)?;
     }
+    if let Err(e) = forget_gpu_preferences(mc_dir) {
+        log(&e);
+    }
     log("Done. Your worlds and settings in the swift folder were kept.");
     Ok(())
 }
@@ -1095,6 +1118,8 @@ mod spawn_tests {
             working_dir: dir.clone(),
             log_dir: dir.join("logs"),
             notes: vec!["a note".into()],
+            high_priority: false,
+            gpu_preference: false,
         }).unwrap();
         assert!(child.wait().unwrap().success());
         let log = fs::read_to_string(dir.join("logs").join(LAUNCH_LOG)).unwrap();

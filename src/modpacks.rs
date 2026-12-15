@@ -268,6 +268,8 @@ pub fn launch(mc_dir: &Path, pack: &InstalledModpack, username: &str, microsoft:
         log_dir: instance.join("logs"),
         // Modpacks often ship their own defaults, so no video settings are written for them.
         notes: Vec::new(),
+        high_priority: tuning.high_priority,
+        gpu_preference: tuning.gpu_preference,
     })
 }
 

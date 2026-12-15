@@ -1783,6 +1783,21 @@ impl App {
             }
             let _ = settings::save(&self.settings);
         }
+        let (mut priority_changed, mut gpu_changed) = (false, false);
+        card(ui, Some("Windows tweaks"), |ui| {
+            priority_changed = ui.checkbox(&mut self.settings.high_priority, "Run Minecraft with high CPU priority").changed();
+            gpu_changed = ui.checkbox(&mut self.settings.gpu_preference, "Ask Windows to use the high-performance GPU").changed();
+            ui.label(RichText::new("Applies from the next launch. High priority can make other apps feel slower. Turning the GPU option off removes the entries Swift added.").color(MUTED).small());
+        });
+        if gpu_changed && !self.settings.gpu_preference {
+            if let Err(e) = forget_gpu_preferences(&self.mc_dir) {
+                self.last_error = Some(e.clone());
+                self.log.push(e);
+            }
+        }
+        if priority_changed || gpu_changed {
+            let _ = settings::save(&self.settings);
+        }
         card(ui, Some("What this changes"), |ui| {
             ui.label("Swift selects a sensible Java heap size and applies the garbage-collector options chosen above.");
             ui.label(RichText::new("JVM tuning can help memory behavior and reduce avoidable pauses, but it cannot guarantee 300+ FPS. Frame rate depends heavily on the CPU, GPU, resolution, render distance, world, and installed mods.").color(MUTED));

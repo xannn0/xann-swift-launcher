@@ -29,6 +29,7 @@ The Performance page detects installed and currently available system RAM, then 
 
 - Automatic heap size follows your hardware tier (entry-level, balanced or high-performance).
 
+- Windows tweaks: the game can run at high CPU priority (off by default) and is set to the high-performance GPU unless you already chose one in Windows (on by default).
 - A new Swift profile starts with video settings matched to its hardware tier and GPU age. An existing `options.txt` is never overwritten, and modpacks keep their own defaults.
 - More Culling and Sodium Extra are part of the Fabric performance mod set (can be turned off on the Performance page).
 - Three selectable JVM flag sets: conservative G1 (default), tuned G1, and generational ZGC on Java 21 or newer. On older Java, ZGC falls back to tuned G1.
