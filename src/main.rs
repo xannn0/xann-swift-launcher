@@ -219,7 +219,7 @@ impl App {
             recommended_ram,
             memory,
             hardware,
-            mods: MODS.iter().map(|m| ModChoice { slug: m.0, label: m.1, about: m.2, on: true }).collect(),
+            mods: MODS.iter().map(|m| ModChoice { slug: m.0, label: m.1, about: m.2, on: settings.culling_extras || !CULLING_EXTRAS.contains(&m.0) }).collect(),
             busy: None,
             game_process: None,
             progress: 0.0,
@@ -1760,6 +1760,18 @@ impl App {
                 Ok(n) => (true, format!("Applied {} video settings.", n)),
                 Err(e) => (false, e),
             });
+        }
+        let mut extras_changed = false;
+        card(ui, Some("Extra performance mods"), |ui| {
+            extras_changed = ui.checkbox(&mut self.settings.culling_extras, "Include More Culling and Sodium Extra").changed();
+            ui.label(RichText::new("Takes effect the next time you click Install. Versions without a build are skipped.").color(MUTED).small());
+        });
+        if extras_changed {
+            let on = self.settings.culling_extras;
+            for m in self.mods.iter_mut().filter(|m| CULLING_EXTRAS.contains(&m.slug)) {
+                m.on = on;
+            }
+            let _ = settings::save(&self.settings);
         }
         card(ui, Some("What this changes"), |ui| {
             ui.label("Swift selects a sensible Java heap size and applies the garbage-collector options chosen above.");

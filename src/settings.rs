@@ -23,11 +23,13 @@ pub struct Settings {
     pub active_pack: Option<String>,
     /// Which JVM flag set launches use.
     pub jvm_profile: JvmProfile,
+    /// Include More Culling and Sodium Extra when installing.
+    pub culling_extras: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { check_on_startup: true, ui_scale: 1.0, player_name: "Player".into(), ram_gb: None, tier_tuning: true, active_pack: None, jvm_profile: JvmProfile::default() }
+        Settings { check_on_startup: true, ui_scale: 1.0, player_name: "Player".into(), ram_gb: None, tier_tuning: true, active_pack: None, jvm_profile: JvmProfile::default(), culling_extras: true }
     }
 }
 
@@ -76,6 +78,7 @@ pub fn load_from(path: &Path) -> Settings {
         s.ram_gb = v["ram_gb"].as_u64().map(|r| r.clamp(2, 8) as u32);
         if let Some(enabled) = v["tier_tuning"].as_bool() { s.tier_tuning = enabled; }
         if let Some(p) = v["jvm_profile"].as_str().and_then(JvmProfile::from_key) { s.jvm_profile = p; }
+        if let Some(b) = v["culling_extras"].as_bool() { s.culling_extras = b; }
     }
     s
 }
@@ -85,7 +88,7 @@ pub fn save_to(path: &Path, s: &Settings) -> Res<()> {
         fs::create_dir_all(dir).map_err(|e| format!("Could not create {}: {}", dir.display(), e))?;
     }
     let tmp = PathBuf::from(format!("{}.tmp", path.display()));
-    let text = serde_json::to_string_pretty(&json!({ "check_on_startup": s.check_on_startup, "ui_scale": s.ui_scale, "player_name": s.player_name, "ram_gb": s.ram_gb, "tier_tuning": s.tier_tuning, "active_pack": s.active_pack, "jvm_profile": s.jvm_profile.key() })).map_err(|e| e.to_string())?;
+    let text = serde_json::to_string_pretty(&json!({ "check_on_startup": s.check_on_startup, "ui_scale": s.ui_scale, "player_name": s.player_name, "ram_gb": s.ram_gb, "tier_tuning": s.tier_tuning, "active_pack": s.active_pack, "jvm_profile": s.jvm_profile.key(), "culling_extras": s.culling_extras })).map_err(|e| e.to_string())?;
     fs::write(&tmp, text).map_err(|e| format!("Could not save settings: {}", e))?;
     fs::rename(&tmp, path).map_err(|e| format!("Could not save settings: {}", e))
 }
@@ -114,12 +117,13 @@ mod tests {
     fn round_trip() {
         let d = temp("rt");
         let p = d.join("sub").join("settings.json");
-        save_to(&p, &Settings { check_on_startup: false, ui_scale: 0.9, player_name: "Alex".into(), ram_gb: Some(6), active_pack: Some("demo-1.21.1".into()), tier_tuning: true, jvm_profile: JvmProfile::TunedG1 }).unwrap();
+        save_to(&p, &Settings { check_on_startup: false, ui_scale: 0.9, player_name: "Alex".into(), ram_gb: Some(6), active_pack: Some("demo-1.21.1".into()), tier_tuning: true, jvm_profile: JvmProfile::TunedG1, culling_extras: false }).unwrap();
         let l = load_from(&p);
         assert!(!l.check_on_startup && (l.ui_scale - 0.9).abs() < 1e-6);
         assert_eq!((l.player_name.as_str(), l.ram_gb), ("Alex", Some(6)));
         assert_eq!(l.active_pack.as_deref(), Some("demo-1.21.1"));
         assert_eq!(l.jvm_profile, JvmProfile::TunedG1);
+        assert!(!l.culling_extras);
         save_to(&p, &Settings::default()).unwrap();
         assert_eq!(load_from(&p), Settings::default());
         let _ = fs::remove_dir_all(&d);

@@ -49,10 +49,21 @@ pub const MODS: &[(&str, &str, &str)] = &[
     ("immediatelyfast", "ImmediatelyFast", "Faster HUD, text and entity rendering"),
     ("modernfix", "ModernFix", "Faster startup, less memory"),
     ("dynamic-fps", "Dynamic FPS", "Cuts CPU/GPU use when the window is unfocused"),
+    ("moreculling", "More Culling", "Skips drawing more block faces you cannot see"),
+    ("sodium-extra", "Sodium Extra", "Extra switches for animations, particles and fog"),
 ];
 
+/// The two mods controlled by the "More Culling and Sodium Extra" setting.
+pub const CULLING_EXTRAS: [&str; 2] = ["moreculling", "sodium-extra"];
+
 pub fn default_mods() -> Vec<String> {
-    MODS.iter().map(|m| m.0.to_string()).collect()
+    mods_for(true)
+}
+
+/// The default selection, with or without More Culling and Sodium Extra.
+pub fn mods_for(culling_extras: bool) -> Vec<String> {
+    MODS.iter().map(|m| m.0).filter(|slug| culling_extras || !CULLING_EXTRAS.contains(slug))
+        .map(String::from).collect()
 }
 
 /// Written only if the swift folder has no options.txt yet.
@@ -1017,6 +1028,15 @@ mod tests {
         assert!(valid_game_version("26.1.2"));
         assert!(!valid_game_version("../x"));
         assert!(!valid_game_version(""));
+    }
+
+    #[test]
+    fn culling_extras_can_be_left_out() {
+        let all = mods_for(true);
+        let lean = mods_for(false);
+        assert!(CULLING_EXTRAS.iter().all(|s| all.iter().any(|m| m == s) && !lean.iter().any(|m| m == s)));
+        assert_eq!(all.len(), lean.len() + 2);
+        assert_eq!(lean[0], CORE_MOD);
     }
 
     #[test]

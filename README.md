@@ -29,6 +29,7 @@ The Performance page detects installed and currently available system RAM, then 
 
 - Automatic heap size follows your hardware tier (entry-level, balanced or high-performance).
 
+- More Culling and Sodium Extra are part of the Fabric performance mod set (can be turned off on the Performance page).
 - Three selectable JVM flag sets: conservative G1 (default), tuned G1, and generational ZGC on Java 21 or newer. On older Java, ZGC falls back to tuned G1.
 - Every profile (vanilla-account, offline and modpack) starts through one code path, so launch settings apply the same way everywhere.
 

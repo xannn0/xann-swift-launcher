@@ -4,6 +4,7 @@ use std::env;
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 use swift_core::*;
+use swift_core::settings;
 
 fn usage() -> String {
     format!(
@@ -89,6 +90,7 @@ fn run() -> Res<bool> {
     let mut opt = Options::new(mc_dir.clone());
     opt.version = args.version.clone();
     opt.ram = args.ram;
+    opt.mods = mods_for(settings::load().culling_extras);
 
     if interactive {
         println!("{} {}\nMinecraft folder: {}\n", APP_NAME, APP_VERSION, mc_dir.display());
