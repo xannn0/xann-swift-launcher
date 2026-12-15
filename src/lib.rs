@@ -764,30 +764,12 @@ pub fn launch_offline(mc_dir: &Path, username: &str, ram: u32) -> Res<std::proce
         },
     ).map_err(|e| format!("Could not prepare Minecraft launch: {}", e))?;
     add_java_args(&mut command.args, ram.clamp(2, 8));
-    // Keep the Java process hidden on Windows, but capture its output so launch failures
-    // can be diagnosed without flashing an empty java.exe console over the launcher.
-    let log_dir = game_dir(mc_dir).join("logs");
-    fs::create_dir_all(&log_dir)
-        .map_err(|e| format!("Could not create Minecraft log folder: {}", e))?;
-    let launch_log = log_dir.join("swift-launcher-launch.log");
-    let log_file = fs::File::create(&launch_log)
-        .map_err(|e| format!("Could not create launch log {}: {}", launch_log.display(), e))?;
-    let stderr_file = log_file.try_clone()
-        .map_err(|e| format!("Could not prepare launch log: {}", e))?;
-    let mut child = std::process::Command::new(&command.executable);
-    child.args(&command.args)
-        .current_dir(&command.working_dir)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::from(log_file))
-        .stderr(std::process::Stdio::from(stderr_file));
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        child.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    }
-    prefer_dedicated_gpu(child.get_program());
-    child.spawn()
-        .map_err(|e| format!("Could not start Java/Minecraft: {}. See {} for details.", e, launch_log.display()))
+    spawn_game(&GameCommand {
+        executable: command.executable,
+        args: command.args,
+        working_dir: command.working_dir,
+        log_dir: game_dir(mc_dir).join("logs"),
+    })
 }
 
 /// Launch the Swift profile with a verified Microsoft Minecraft Java account.
@@ -814,19 +796,38 @@ pub fn launch_microsoft(mc_dir: &Path, username: &str, uuid: &str, access_token:
         },
     ).map_err(|e| format!("Could not prepare Minecraft launch: {}", e))?;
     add_java_args(&mut command.args, ram.clamp(2, 8));
-    // Keep the Java process hidden on Windows, but capture its output so launch failures
-    // can be diagnosed without flashing an empty java.exe console over the launcher.
-    let log_dir = game_dir(mc_dir).join("logs");
-    fs::create_dir_all(&log_dir)
+    spawn_game(&GameCommand {
+        executable: command.executable,
+        args: command.args,
+        working_dir: command.working_dir,
+        log_dir: game_dir(mc_dir).join("logs"),
+    })
+}
+
+/// A fully prepared game command, whichever profile or account it came from.
+pub(crate) struct GameCommand {
+    pub executable: PathBuf,
+    pub args: Vec<String>,
+    pub working_dir: PathBuf,
+    /// Where the launcher writes the game's console output.
+    pub log_dir: PathBuf,
+}
+
+pub const LAUNCH_LOG: &str = "swift-launcher-launch.log";
+
+/// The one place a Minecraft process is started. Java stays hidden on Windows, and its output
+/// goes to the launch log so failures can be diagnosed without a console window.
+pub(crate) fn spawn_game(game: &GameCommand) -> Res<std::process::Child> {
+    fs::create_dir_all(&game.log_dir)
         .map_err(|e| format!("Could not create Minecraft log folder: {}", e))?;
-    let launch_log = log_dir.join("swift-launcher-launch.log");
+    let launch_log = game.log_dir.join(LAUNCH_LOG);
     let log_file = fs::File::create(&launch_log)
         .map_err(|e| format!("Could not create launch log {}: {}", launch_log.display(), e))?;
     let stderr_file = log_file.try_clone()
         .map_err(|e| format!("Could not prepare launch log: {}", e))?;
-    let mut child = std::process::Command::new(&command.executable);
-    child.args(&command.args)
-        .current_dir(&command.working_dir)
+    let mut child = std::process::Command::new(&game.executable);
+    child.args(&game.args)
+        .current_dir(&game.working_dir)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::from(log_file))
         .stderr(std::process::Stdio::from(stderr_file));
@@ -842,7 +843,7 @@ pub fn launch_microsoft(mc_dir: &Path, username: &str, uuid: &str, access_token:
 
 /// Asks Windows to run this Java on the high-performance GPU (matters on laptops with two).
 /// A choice the player already made for this file is left alone, and failure never blocks launch.
-pub(crate) fn prefer_dedicated_gpu(java: &std::ffi::OsStr) {
+fn prefer_dedicated_gpu(java: &std::ffi::OsStr) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -1026,6 +1027,29 @@ mod memory_tests {
         assert_eq!(args[0], "-Xms512M");
         assert_eq!(args[1], "-Xmx6G");
         assert_eq!(&args[args.len() - 2..], ["-cp", "game.jar"]);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod spawn_tests {
+    use super::*;
+
+    #[test]
+    fn spawn_game_runs_in_the_working_dir_and_logs_both_streams() {
+        let dir = env::temp_dir().join(format!("swift-spawn-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let mut child = spawn_game(&GameCommand {
+            executable: "/bin/sh".into(),
+            args: vec!["-c".into(), "pwd; echo oops >&2".into()],
+            working_dir: dir.clone(),
+            log_dir: dir.join("logs"),
+        }).unwrap();
+        assert!(child.wait().unwrap().success());
+        let log = fs::read_to_string(dir.join("logs").join(LAUNCH_LOG)).unwrap();
+        assert!(log.contains("oops"));
+        assert!(log.contains(dir.file_name().unwrap().to_str().unwrap()));
+        fs::remove_dir_all(dir).ok();
     }
 }
 

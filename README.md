@@ -27,6 +27,10 @@ The current Stage 1 account mode creates a local offline player identity. It is 
 
 The Performance page detects installed and currently available system RAM, then recommends a conservative Minecraft heap size. Automatic mode refreshes the recommendation when you install or launch a game; manual RAM allocation remains available. Swift previews and applies a small set of broadly compatible JVM memory and G1 garbage-collector arguments.
 
+- Automatic heap size follows your hardware tier (entry-level, balanced or high-performance).
+
+- Every profile (vanilla-account, offline and modpack) starts through one code path, so launch settings apply the same way everywhere.
+
 JVM tuning cannot guarantee a specific FPS. Actual frame rate depends on the player's CPU, GPU, resolution, Minecraft version, world, render distance, and mods. Swift's performance mods (including Sodium and Lithium) handle graphics and game-logic optimization separately from JVM memory settings.
 
 ## Supported versions and mods
