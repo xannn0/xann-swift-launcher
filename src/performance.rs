@@ -312,6 +312,13 @@ pub fn fps_graphics_options(class: GraphicsClass) -> Vec<(&'static str, &'static
     ]
 }
 
+/// What a brand new profile's options.txt gets: the graphics profile plus an uncapped frame rate.
+pub fn first_launch_options(class: GraphicsClass) -> Vec<(&'static str, &'static str)> {
+    let mut options = fps_graphics_options(class);
+    options.extend([("maxFps", "260"), ("enableVsync", "false")]);
+    options
+}
+
 pub fn logical_cpu_threads() -> usize {
     std::thread::available_parallelism().map(|count| count.get()).unwrap_or(1)
 }

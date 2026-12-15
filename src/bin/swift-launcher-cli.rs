@@ -90,7 +90,9 @@ fn run() -> Res<bool> {
     let mut opt = Options::new(mc_dir.clone());
     opt.version = args.version.clone();
     opt.ram = args.ram;
-    opt.mods = mods_for(settings::load().culling_extras);
+    let saved = settings::load();
+    opt.mods = mods_for(saved.culling_extras);
+    opt.video_options = saved.first_launch_video;
 
     if interactive {
         println!("{} {}\nMinecraft folder: {}\n", APP_NAME, APP_VERSION, mc_dir.display());

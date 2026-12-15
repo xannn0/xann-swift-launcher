@@ -414,6 +414,7 @@ impl App {
         opt.version = Some(version);
         opt.ram = Some(self.ram);
         self.remember_choices();
+        opt.video_options = self.settings.first_launch_video;
         opt.mods = self.mods.iter().filter(|m| m.on).map(|m| m.slug.to_string()).collect();
         self.settings.active_pack = None;
         let _ = settings::save(&self.settings);
@@ -528,7 +529,10 @@ impl App {
         let account = self.microsoft_account.clone();
         let ram = self.ram;
         self.remember_choices();
-        let tuning = Tuning::from_settings(&self.settings, ram);
+        let mut tuning = Tuning::from_settings(&self.settings, ram);
+        if self.settings.first_launch_video {
+            tuning.first_launch_video = Some(performance::graphics_class(&self.hardware));
+        }
         let dir = self.mc_dir.clone();
         self.begin(Task::Launch);
         let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
@@ -1740,6 +1744,7 @@ impl App {
         let class = performance::graphics_class(&self.hardware);
         let game_running = self.game_process.is_some();
         let mut apply_fps = false;
+        let mut video_changed = false;
         let fps_note = self.fps_profile_note.clone();
         card(ui, Some("FPS graphics profile"), |ui| {
             ui.label(format!("Detected class: {}. Lowers render distance, particles, shadows and smooth lighting to cut GPU work.", class.label()));
@@ -1750,10 +1755,15 @@ impl App {
             if game_running {
                 ui.label(RichText::new("Close Minecraft first; it rewrites these settings when it exits.").color(WARN));
             }
+            video_changed = ui.checkbox(&mut self.settings.first_launch_video,
+                "Set these automatically for a new profile (never overwrites options.txt)").changed();
             if let Some((good, text)) = &fps_note {
                 ui.label(RichText::new(text).color(if *good { ACCENT } else { WARN }));
             }
         });
+        if video_changed {
+            let _ = settings::save(&self.settings);
+        }
         if apply_fps {
             let result = apply_video_options(&game_dir(&self.mc_dir), &performance::fps_graphics_options(class));
             self.fps_profile_note = Some(match result {

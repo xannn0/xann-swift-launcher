@@ -66,20 +66,6 @@ pub fn mods_for(culling_extras: bool) -> Vec<String> {
         .map(String::from).collect()
 }
 
-/// Written only if the swift folder has no options.txt yet.
-const FPS_OPTIONS: &[(&str, &str)] = &[
-    ("renderDistance", "8"),
-    ("simulationDistance", "6"),
-    ("graphicsMode", "0"),
-    ("maxFps", "260"),
-    ("enableVsync", "false"),
-    ("particles", "2"),
-    ("entityShadows", "false"),
-    ("renderClouds", "\"false\""),
-    ("biomeBlendRadius", "0"),
-    ("ao", "false"),
-];
-
 pub type Res<T> = Result<T, String>;
 
 // ------------------------------------------------------------------ settings / helpers
@@ -195,11 +181,13 @@ pub(crate) fn add_java_args(args: &mut Vec<String>, tuning: &Tuning, java_major:
 pub struct Tuning {
     pub ram: u32,
     pub jvm: performance::JvmProfile,
+    /// Video settings to give a Swift profile that has no options.txt yet.
+    pub first_launch_video: Option<performance::GraphicsClass>,
 }
 
 impl Tuning {
     pub fn from_settings(settings: &settings::Settings, ram: u32) -> Self {
-        Tuning { ram, jvm: settings.jvm_profile }
+        Tuning { ram, jvm: settings.jvm_profile, first_launch_video: None }
     }
 }
 
@@ -624,19 +612,23 @@ fn install_mods(net: &Net, cfg: &Config, game_dir: &Path, game: &str, slugs: &[S
     Ok(installed)
 }
 
-fn write_fps_options(game_dir: &Path, log: &dyn Fn(&str)) -> Res<()> {
+/// Writes video settings for this hardware class, but only into a profile that has none yet.
+/// Returns true if a file was written.
+pub fn write_first_launch_options(game_dir: &Path, class: performance::GraphicsClass) -> Res<bool> {
+    use std::io::Write as _;
     let path = game_dir.join("options.txt");
-    if path.exists() {
-        log("Kept your existing video settings");
-        return Ok(());
-    }
     let mut text = String::new();
-    for (k, v) in FPS_OPTIONS {
+    for (k, v) in performance::first_launch_options(class) {
         let _ = writeln!(text, "{}:{}", k, v);
     }
-    fs::write(&path, text).map_err(|e| format!("Could not write {}: {}", path.display(), e))?;
-    log("Wrote FPS-friendly video settings");
-    Ok(())
+    fs::create_dir_all(game_dir).map_err(|e| format!("Could not create {}: {}", game_dir.display(), e))?;
+    match fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+        Ok(mut file) => file.write_all(text.as_bytes())
+            .map(|_| true)
+            .map_err(|e| format!("Could not write {}: {}", path.display(), e)),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+        Err(e) => Err(format!("Could not write {}: {}", path.display(), e)),
+    }
 }
 
 /// Merges `settings` into `options.txt`: listed keys are replaced or added, every other line is kept
@@ -688,11 +680,13 @@ pub struct Options {
     pub mc_dir: PathBuf,
     /// Modrinth slugs. Sodium is always added.
     pub mods: Vec<String>,
+    /// Give a profile without options.txt video settings suited to this computer.
+    pub video_options: bool,
 }
 
 impl Options {
     pub fn new(mc_dir: PathBuf) -> Self {
-        Options { version: None, ram: None, mc_dir, mods: default_mods() }
+        Options { version: None, ram: None, mc_dir, mods: default_mods(), video_options: true }
     }
 }
 
@@ -727,7 +721,13 @@ pub fn install(net: &Net, cfg: &Config, opt: &Options, log: &dyn Fn(&str), progr
     mods::sync_extras(net, cfg, &game_dir, &game, log);
     let (version_id, java_major) = install_fabric(net, cfg, mc_dir, &game, log)?;
     progress(0.92);
-    write_fps_options(&game_dir, log)?;
+    if opt.video_options && !game_dir.join("options.txt").exists() {
+        let class = performance::graphics_class(&performance::detect_hardware());
+        write_first_launch_options(&game_dir, class)?;
+        log(&format!("Wrote {} video settings", class.label()));
+    } else {
+        log("Left video settings as they are");
+    }
     add_launcher_profile(mc_dir, &version_id, &game_dir, ram, java_major, log)?;
     select_swift_profile(mc_dir, &folder)?;
     progress(1.0);
@@ -791,6 +791,7 @@ pub fn launch_offline(mc_dir: &Path, username: &str, tuning: &Tuning) -> Res<std
         args: command.args,
         working_dir: command.working_dir,
         log_dir: game_dir(mc_dir).join("logs"),
+        notes: apply_first_launch_video(&game_dir(mc_dir), tuning),
     })
 }
 
@@ -823,7 +824,18 @@ pub fn launch_microsoft(mc_dir: &Path, username: &str, uuid: &str, access_token:
         args: command.args,
         working_dir: command.working_dir,
         log_dir: game_dir(mc_dir).join("logs"),
+        notes: apply_first_launch_video(&game_dir(mc_dir), tuning),
     })
+}
+
+/// First-launch video settings are optional: a failure becomes a log note, never a failed launch.
+fn apply_first_launch_video(game_dir: &Path, tuning: &Tuning) -> Vec<String> {
+    let Some(class) = tuning.first_launch_video else { return Vec::new() };
+    match write_first_launch_options(game_dir, class) {
+        Ok(true) => vec![format!("Wrote {} video settings for this new profile.", class.label())],
+        Ok(false) => Vec::new(),
+        Err(e) => vec![e],
+    }
 }
 
 /// A fully prepared game command, whichever profile or account it came from.
@@ -833,6 +845,8 @@ pub(crate) struct GameCommand {
     pub working_dir: PathBuf,
     /// Where the launcher writes the game's console output.
     pub log_dir: PathBuf,
+    /// Problems with optional tweaks, recorded at the top of the launch log.
+    pub notes: Vec<String>,
 }
 
 pub const LAUNCH_LOG: &str = "swift-launcher-launch.log";
@@ -843,8 +857,12 @@ pub(crate) fn spawn_game(game: &GameCommand) -> Res<std::process::Child> {
     fs::create_dir_all(&game.log_dir)
         .map_err(|e| format!("Could not create Minecraft log folder: {}", e))?;
     let launch_log = game.log_dir.join(LAUNCH_LOG);
-    let log_file = fs::File::create(&launch_log)
+    let mut log_file = fs::File::create(&launch_log)
         .map_err(|e| format!("Could not create launch log {}: {}", launch_log.display(), e))?;
+    for note in &game.notes {
+        use std::io::Write as _;
+        let _ = writeln!(log_file, "[Swift Launcher] {}", note);
+    }
     let stderr_file = log_file.try_clone()
         .map_err(|e| format!("Could not prepare launch log: {}", e))?;
     let mut child = std::process::Command::new(&game.executable);
@@ -1076,10 +1094,12 @@ mod spawn_tests {
             args: vec!["-c".into(), "pwd; echo oops >&2".into()],
             working_dir: dir.clone(),
             log_dir: dir.join("logs"),
+            notes: vec!["a note".into()],
         }).unwrap();
         assert!(child.wait().unwrap().success());
         let log = fs::read_to_string(dir.join("logs").join(LAUNCH_LOG)).unwrap();
         assert!(log.contains("oops"));
+        assert!(log.starts_with("[Swift Launcher] a note"));
         assert!(log.contains(dir.file_name().unwrap().to_str().unwrap()));
         fs::remove_dir_all(dir).ok();
     }
@@ -1113,6 +1133,19 @@ mod profile_tests {
         assert_eq!(installed_status(&mc).unwrap().game_version, "1.21.1");
         assert!(select_swift_profile(&mc, "../elsewhere").is_err());
         fs::remove_dir_all(mc).ok();
+    }
+
+    #[test]
+    fn first_launch_video_settings_never_overwrite() {
+        use performance::GraphicsClass;
+        let dir = env::temp_dir().join(format!("swift-first-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(write_first_launch_options(&dir, GraphicsClass::Light), Ok(true));
+        let text = fs::read_to_string(dir.join("options.txt")).unwrap();
+        assert!(text.contains("renderDistance:5\n") && text.contains("maxFps:260\n"));
+        assert_eq!(write_first_launch_options(&dir, GraphicsClass::Heavy), Ok(false));
+        assert_eq!(fs::read_to_string(dir.join("options.txt")).unwrap(), text);
+        fs::remove_dir_all(dir).ok();
     }
 
     #[test]

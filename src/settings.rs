@@ -25,11 +25,13 @@ pub struct Settings {
     pub jvm_profile: JvmProfile,
     /// Include More Culling and Sodium Extra when installing.
     pub culling_extras: bool,
+    /// Write video settings for this computer into a profile that has none yet.
+    pub first_launch_video: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { check_on_startup: true, ui_scale: 1.0, player_name: "Player".into(), ram_gb: None, tier_tuning: true, active_pack: None, jvm_profile: JvmProfile::default(), culling_extras: true }
+        Settings { check_on_startup: true, ui_scale: 1.0, player_name: "Player".into(), ram_gb: None, tier_tuning: true, active_pack: None, jvm_profile: JvmProfile::default(), culling_extras: true, first_launch_video: true }
     }
 }
 
@@ -79,6 +81,7 @@ pub fn load_from(path: &Path) -> Settings {
         if let Some(enabled) = v["tier_tuning"].as_bool() { s.tier_tuning = enabled; }
         if let Some(p) = v["jvm_profile"].as_str().and_then(JvmProfile::from_key) { s.jvm_profile = p; }
         if let Some(b) = v["culling_extras"].as_bool() { s.culling_extras = b; }
+        if let Some(b) = v["first_launch_video"].as_bool() { s.first_launch_video = b; }
     }
     s
 }
@@ -88,7 +91,7 @@ pub fn save_to(path: &Path, s: &Settings) -> Res<()> {
         fs::create_dir_all(dir).map_err(|e| format!("Could not create {}: {}", dir.display(), e))?;
     }
     let tmp = PathBuf::from(format!("{}.tmp", path.display()));
-    let text = serde_json::to_string_pretty(&json!({ "check_on_startup": s.check_on_startup, "ui_scale": s.ui_scale, "player_name": s.player_name, "ram_gb": s.ram_gb, "tier_tuning": s.tier_tuning, "active_pack": s.active_pack, "jvm_profile": s.jvm_profile.key(), "culling_extras": s.culling_extras })).map_err(|e| e.to_string())?;
+    let text = serde_json::to_string_pretty(&json!({ "check_on_startup": s.check_on_startup, "ui_scale": s.ui_scale, "player_name": s.player_name, "ram_gb": s.ram_gb, "tier_tuning": s.tier_tuning, "active_pack": s.active_pack, "jvm_profile": s.jvm_profile.key(), "culling_extras": s.culling_extras, "first_launch_video": s.first_launch_video })).map_err(|e| e.to_string())?;
     fs::write(&tmp, text).map_err(|e| format!("Could not save settings: {}", e))?;
     fs::rename(&tmp, path).map_err(|e| format!("Could not save settings: {}", e))
 }
@@ -117,13 +120,13 @@ mod tests {
     fn round_trip() {
         let d = temp("rt");
         let p = d.join("sub").join("settings.json");
-        save_to(&p, &Settings { check_on_startup: false, ui_scale: 0.9, player_name: "Alex".into(), ram_gb: Some(6), active_pack: Some("demo-1.21.1".into()), tier_tuning: true, jvm_profile: JvmProfile::TunedG1, culling_extras: false }).unwrap();
+        save_to(&p, &Settings { check_on_startup: false, ui_scale: 0.9, player_name: "Alex".into(), ram_gb: Some(6), active_pack: Some("demo-1.21.1".into()), tier_tuning: true, jvm_profile: JvmProfile::TunedG1, culling_extras: false, first_launch_video: false }).unwrap();
         let l = load_from(&p);
         assert!(!l.check_on_startup && (l.ui_scale - 0.9).abs() < 1e-6);
         assert_eq!((l.player_name.as_str(), l.ram_gb), ("Alex", Some(6)));
         assert_eq!(l.active_pack.as_deref(), Some("demo-1.21.1"));
         assert_eq!(l.jvm_profile, JvmProfile::TunedG1);
-        assert!(!l.culling_extras);
+        assert!(!l.culling_extras && !l.first_launch_video);
         save_to(&p, &Settings::default()).unwrap();
         assert_eq!(load_from(&p), Settings::default());
         let _ = fs::remove_dir_all(&d);
