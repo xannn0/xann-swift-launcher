@@ -222,6 +222,58 @@ pub fn jvm_arguments(ram_gb: u32) -> Vec<String> {
     ]
 }
 
+/// Which set of JVM memory/GC flags a launch uses.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum JvmProfile {
+    /// G1 with a few broadly compatible options (the long-standing Swift default).
+    #[default]
+    Conservative,
+    /// G1 with the young-generation sizing Mojang's own launcher uses, for shorter pauses.
+    TunedG1,
+    /// Generational ZGC: very short pauses, needs Java 21+ and spare CPU threads.
+    GenerationalZgc,
+}
+impl JvmProfile {
+    pub const ALL: [JvmProfile; 3] = [Self::Conservative, Self::TunedG1, Self::GenerationalZgc];
+
+    /// Stable name used in saved files.
+    pub fn key(self) -> &'static str {
+        match self { Self::Conservative => "conservative", Self::TunedG1 => "tuned_g1", Self::GenerationalZgc => "generational_zgc" }
+    }
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|p| p.key() == key)
+    }
+    pub fn label(self) -> &'static str {
+        match self { Self::Conservative => "Conservative G1", Self::TunedG1 => "Tuned G1", Self::GenerationalZgc => "Generational ZGC" }
+    }
+    /// What will really run on this Java version: ZGC falls back to tuned G1 on old Java.
+    pub fn effective(self, java_major: u32) -> Self {
+        if self == Self::GenerationalZgc && !zgc_available(java_major) { Self::TunedG1 } else { self }
+    }
+}
+
+/// Generational ZGC first shipped in Java 21.
+pub fn zgc_available(java_major: u32) -> bool {
+    java_major >= 21
+}
+
+/// The complete heap and garbage-collector arguments for one launch.
+pub fn build_jvm_args(profile: JvmProfile, ram_gb: u32, java_major: u32) -> Vec<String> {
+    let heap = ["-Xms512M".to_string(), format!("-Xmx{}G", ram_gb.clamp(2, 8))];
+    let flags: &[&str] = match profile.effective(java_major) {
+        JvmProfile::Conservative => return jvm_arguments(ram_gb),
+        JvmProfile::TunedG1 => &[
+            "-XX:+UnlockExperimentalVMOptions", // must precede the experimental G1 options
+            "-XX:+UseG1GC", "-XX:G1NewSizePercent=20", "-XX:G1ReservePercent=20",
+            "-XX:MaxGCPauseMillis=50", "-XX:G1HeapRegionSize=32M", "-XX:+ParallelRefProcEnabled",
+        ],
+        // Java 21 and 22 need the generational switch; 23 made it the default and 24 removed the option.
+        JvmProfile::GenerationalZgc if java_major < 23 => &["-XX:+UseZGC", "-XX:+ZGenerational"],
+        JvmProfile::GenerationalZgc => &["-XX:+UseZGC"],
+    };
+    heap.into_iter().chain(flags.iter().map(|f| f.to_string())).collect()
+}
+
 /// Graphics workload class used to pick video settings. Unlike `HardwareTier` it also looks at how
 /// old the GPU is, without changing the RAM recommendation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -289,6 +341,29 @@ mod tests {
         assert!(args.contains(&"-Xms512M".to_string()));
         assert!(args.contains(&"-Xmx4G".to_string()));
         assert!(args.contains(&"-XX:+UseG1GC".to_string()));
+    }
+    #[test]
+    fn flag_sets_follow_the_java_version() {
+        let has = |a: &[String], f: &str| a.iter().any(|x| x == f);
+        for p in JvmProfile::ALL {
+            for java in [8, 16, 17, 21, 22, 23, 25] {
+                let a = build_jvm_args(p, 4, java);
+                assert!(has(&a, "-Xms512M") && has(&a, "-Xmx4G"));
+                let collectors = a.iter().filter(|x| *x == "-XX:+UseG1GC" || *x == "-XX:+UseZGC").count();
+                assert_eq!(collectors, 1, "{:?} on {}", p, java);
+                assert_eq!(has(&a, "-XX:+ZGenerational"),
+                    p == JvmProfile::GenerationalZgc && (21..23).contains(&java));
+            }
+        }
+        assert!(!zgc_available(17) && zgc_available(21));
+        assert_eq!(build_jvm_args(JvmProfile::GenerationalZgc, 4, 17), build_jvm_args(JvmProfile::TunedG1, 4, 17));
+        assert_eq!(build_jvm_args(JvmProfile::Conservative, 4, 8), jvm_arguments(4));
+        assert!(has(&build_jvm_args(JvmProfile::TunedG1, 99, 21), "-Xmx8G"));
+    }
+    #[test]
+    fn profile_keys_round_trip() {
+        for p in JvmProfile::ALL { assert_eq!(JvmProfile::from_key(p.key()), Some(p)); }
+        assert_eq!(JvmProfile::from_key("nonsense"), None);
     }
     #[test]
     fn gpu_classification_handles_common_vendors() {

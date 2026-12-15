@@ -236,7 +236,7 @@ pub fn install(net: &Net, cfg: &Config, mc_dir: &Path, slug: &str, title: &str, 
 
 /// Launches an installed modpack with an isolated game directory, using the signed-in Microsoft
 /// account if there is one and a local offline identity otherwise.
-pub fn launch(mc_dir: &Path, pack: &InstalledModpack, username: &str, microsoft: Option<&crate::auth::MicrosoftAccount>, ram: u32) -> Res<std::process::Child> {
+pub fn launch(mc_dir: &Path, pack: &InstalledModpack, username: &str, microsoft: Option<&crate::auth::MicrosoftAccount>, tuning: &Tuning) -> Res<std::process::Child> {
     use mc_launcher_core::prelude::{Account, LaunchOptions, Launcher};
     let valid = (3..=16).contains(&username.len())
         && username.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
@@ -260,7 +260,7 @@ pub fn launch(mc_dir: &Path, pack: &InstalledModpack, username: &str, microsoft:
             ..Default::default()
         },
     ).map_err(|e| format!("Could not prepare modpack launch: {}", e))?;
-    add_java_args(&mut command.args, ram.clamp(2, 8));
+    add_java_args(&mut command.args, tuning, pack.java_major);
     spawn_game(&GameCommand {
         executable: command.executable,
         args: command.args,

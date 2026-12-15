@@ -170,15 +170,26 @@ pub fn recommended_ram_gb(total: f64) -> u32 {
     performance::baseline_ram_gb(total)
 }
 
-fn java_args(ram: u32) -> String {
-    performance::jvm_arguments(ram.clamp(2, 8)).join(" ")
+/// Puts Swift's heap and GC flags first and removes any existing heap-size or collector flags,
+/// so exactly one set is effective. Other Minecraft/loader arguments are preserved.
+pub(crate) fn add_java_args(args: &mut Vec<String>, tuning: &Tuning, java_major: u32) {
+    const COLLECTORS: [&str; 6] = ["-XX:+UseG1GC", "-XX:+UseZGC", "-XX:+ZGenerational",
+        "-XX:+UseParallelGC", "-XX:+UseSerialGC", "-XX:+UseShenandoahGC"];
+    args.retain(|arg| !arg.starts_with("-Xms") && !arg.starts_with("-Xmx") && !COLLECTORS.contains(&arg.as_str()));
+    args.splice(0..0, performance::build_jvm_args(tuning.jvm, tuning.ram, java_major));
 }
 
-/// Adds conservative Swift JVM flags and removes existing heap-size flags so there is
-/// exactly one effective Xms/Xmx pair. Other Minecraft/loader arguments are preserved.
-pub(crate) fn add_java_args(args: &mut Vec<String>, ram: u32) {
-    args.retain(|arg| !arg.starts_with("-Xms") && !arg.starts_with("-Xmx"));
-    args.splice(0..0, java_args(ram).split_whitespace().map(String::from));
+/// The user's launch-time choices.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Tuning {
+    pub ram: u32,
+    pub jvm: performance::JvmProfile,
+}
+
+impl Tuning {
+    pub fn from_settings(settings: &settings::Settings, ram: u32) -> Self {
+        Tuning { ram, jvm: settings.jvm_profile }
+    }
 }
 
 fn write_json_atomic(path: &Path, data: &Value) -> Res<()> {
@@ -739,7 +750,7 @@ pub fn status_in(root: &Path) -> Option<Status> {
 }
 
 /// Launch the installed Fabric profile using a local offline player identity.
-pub fn launch_offline(mc_dir: &Path, username: &str, ram: u32) -> Res<std::process::Child> {
+pub fn launch_offline(mc_dir: &Path, username: &str, tuning: &Tuning) -> Res<std::process::Child> {
     use mc_launcher_core::prelude::{Account, LaunchOptions, Launcher};
 
     let valid = (3..=16).contains(&username.len())
@@ -763,7 +774,7 @@ pub fn launch_offline(mc_dir: &Path, username: &str, ram: u32) -> Res<std::proce
             ..Default::default()
         },
     ).map_err(|e| format!("Could not prepare Minecraft launch: {}", e))?;
-    add_java_args(&mut command.args, ram.clamp(2, 8));
+    add_java_args(&mut command.args, tuning, status.java_major_version);
     spawn_game(&GameCommand {
         executable: command.executable,
         args: command.args,
@@ -773,7 +784,7 @@ pub fn launch_offline(mc_dir: &Path, username: &str, ram: u32) -> Res<std::proce
 }
 
 /// Launch the Swift profile with a verified Microsoft Minecraft Java account.
-pub fn launch_microsoft(mc_dir: &Path, username: &str, uuid: &str, access_token: &str, ram: u32) -> Res<std::process::Child> {
+pub fn launch_microsoft(mc_dir: &Path, username: &str, uuid: &str, access_token: &str, tuning: &Tuning) -> Res<std::process::Child> {
     use mc_launcher_core::prelude::{Account, LaunchOptions, Launcher};
 
     if username.trim().is_empty() || uuid.trim().is_empty() || access_token.trim().is_empty() {
@@ -795,7 +806,7 @@ pub fn launch_microsoft(mc_dir: &Path, username: &str, uuid: &str, access_token:
             ..Default::default()
         },
     ).map_err(|e| format!("Could not prepare Minecraft launch: {}", e))?;
-    add_java_args(&mut command.args, ram.clamp(2, 8));
+    add_java_args(&mut command.args, tuning, status.java_major_version);
     spawn_game(&GameCommand {
         executable: command.executable,
         args: command.args,
@@ -1022,8 +1033,9 @@ mod memory_tests {
 
     #[test]
     fn memory_flags_go_before_existing_arguments() {
-        let mut args = vec![String::from("-cp"), String::from("game.jar")];
-        add_java_args(&mut args, 6);
+        let mut args = vec![String::from("-XX:+UseZGC"), String::from("-Xmx1G"), String::from("-cp"), String::from("game.jar")];
+        add_java_args(&mut args, &Tuning { ram: 6, ..Default::default() }, 21);
+        assert!(!args.iter().any(|a| a == "-XX:+UseZGC" || a == "-Xmx1G"));
         assert_eq!(args[0], "-Xms512M");
         assert_eq!(args[1], "-Xmx6G");
         assert_eq!(&args[args.len() - 2..], ["-cp", "game.jar"]);

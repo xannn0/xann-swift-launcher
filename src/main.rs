@@ -454,6 +454,13 @@ impl App {
         }
     }
 
+    /// The Java version the selected profile runs on (21 before anything is installed).
+    fn profile_java(&self) -> u32 {
+        self.active_pack().map(|p| p.java_major)
+            .or_else(|| self.status.as_ref().map(|s| s.java_major_version))
+            .unwrap_or(21)
+    }
+
     fn profile_game(&self) -> String {
         self.active_pack().map(|p| p.minecraft_version).unwrap_or_else(|| self.target_game())
     }
@@ -521,13 +528,14 @@ impl App {
         let account = self.microsoft_account.clone();
         let ram = self.ram;
         self.remember_choices();
+        let tuning = Tuning::from_settings(&self.settings, ram);
         let dir = self.mc_dir.clone();
         self.begin(Task::Launch);
         let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
         thread::spawn(move || {
             let result = match account {
-                Some(account) => launch_microsoft(&dir, &account.username, &account.uuid, &account.access_token, ram),
-                None => launch_offline(&dir, &username, ram),
+                Some(account) => launch_microsoft(&dir, &account.username, &account.uuid, &account.access_token, &tuning),
+                None => launch_offline(&dir, &username, &tuning),
             };
             let _ = tx.send(Msg::Launched(result));
             ctx.request_repaint();
@@ -1394,11 +1402,12 @@ impl App {
         let account = self.microsoft_account.clone();
         let ram = self.ram;
         self.remember_choices();
+        let tuning = Tuning::from_settings(&self.settings, ram);
         let mc_dir = self.mc_dir.clone();
         self.begin(Task::Launch);
         let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
         thread::spawn(move || {
-            let result = modpacks::launch(&mc_dir, &pack, &username, account.as_ref(), ram);
+            let result = modpacks::launch(&mc_dir, &pack, &username, account.as_ref(), &tuning);
             let _ = tx.send(Msg::Launched(result));
             ctx.request_repaint();
         });
@@ -1666,7 +1675,10 @@ impl App {
         let mut reset = false;
         let mut tier_tuning = self.settings.tier_tuning;
         let mut tier_changed = false;
-        let mut jvm_preview = performance::jvm_arguments(self.ram).join("\n");
+        let java_major = self.profile_java();
+        let mut jvm_profile = self.settings.jvm_profile;
+        let mut jvm_changed = false;
+        let mut jvm_preview = performance::build_jvm_args(jvm_profile, self.ram, java_major).join("\n");
         let recommended = self.recommended_ram;
         card(ui, Some("Memory and JVM"), |ui| {
             if ui.checkbox(&mut tier_tuning, "Use CPU/GPU hardware tier for recommendations").changed() {
@@ -1687,6 +1699,19 @@ impl App {
                 reset = true;
             }
             ui.separator();
+            ui.label(RichText::new("Garbage collector").strong().color(TEXT));
+            ui.horizontal_wrapped(|ui| {
+                for p in performance::JvmProfile::ALL {
+                    let usable = p != performance::JvmProfile::GenerationalZgc || performance::zgc_available(java_major);
+                    if ui.add_enabled(usable, egui::RadioButton::new(jvm_profile == p, p.label())).clicked() {
+                        jvm_profile = p;
+                        jvm_changed = true;
+                    }
+                }
+            });
+            if !performance::zgc_available(java_major) {
+                ui.label(RichText::new(format!("Generational ZGC needs Java 21; this profile uses Java {}.", java_major)).color(MUTED).small());
+            }
             ui.label(RichText::new("Generated JVM arguments").strong().color(TEXT));
             ui.add(egui::TextEdit::multiline(&mut jvm_preview)
                 .desired_rows(4)
@@ -1694,6 +1719,10 @@ impl App {
                 .interactive(false));
         });
 
+        if jvm_changed {
+            self.settings.jvm_profile = jvm_profile;
+            let _ = settings::save(&self.settings);
+        }
         self.ram = ram_value.clamp(2, 8);
         if tier_changed {
             self.settings.tier_tuning = tier_tuning;
@@ -1733,7 +1762,7 @@ impl App {
             });
         }
         card(ui, Some("What this changes"), |ui| {
-            ui.label("Swift selects a sensible Java heap size and applies a small set of broadly compatible G1 garbage-collector options.");
+            ui.label("Swift selects a sensible Java heap size and applies the garbage-collector options chosen above.");
             ui.label(RichText::new("JVM tuning can help memory behavior and reduce avoidable pauses, but it cannot guarantee 300+ FPS. Frame rate depends heavily on the CPU, GPU, resolution, render distance, world, and installed mods.").color(MUTED));
         });
     }
