@@ -19,6 +19,7 @@ pub mod performance;
 pub mod progress;
 pub mod resource_packs;
 pub mod settings;
+pub mod uimode;
 pub mod update;
 pub mod winsys;
 

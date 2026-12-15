@@ -141,6 +141,9 @@ struct App {
     progress: f32,
     /// Eased version of `progress` that the install bar actually draws.
     bar: swift_core::progress::Smooth,
+    /// Whether the hero texture was built for Lite.
+    art_lite: bool,
+    frame_stats: Option<swift_core::uimode::FrameStats>,
     log: Vec<String>,
     last_error: Option<String>,
     fps_profile_note: Option<(bool, String)>,
@@ -248,6 +251,8 @@ impl App {
             presentmon_input: settings.presentmon_path.clone().unwrap_or_default(),
             progress: 0.0,
             bar: Default::default(),
+            art_lite: false,
+            frame_stats: std::env::var_os("SWIFT_UI_STATS").map(|_| Default::default()),
             log: Vec::new(),
             last_error: None,
             fps_profile_note: None,
@@ -1888,6 +1893,17 @@ impl App {
             let _ = settings::save(&self.settings);
         }
         let mut play_changed = false;
+        card(ui, Some("Interface performance"), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for mode in swift_core::uimode::UiMode::ALL {
+                    play_changed |= ui.radio_value(&mut self.settings.ui_mode, mode, mode.label()).changed();
+                }
+            });
+            let used = swift_core::uimode::resolve(self.settings.ui_mode, self.hardware.tier, performance::graphics_class(&self.hardware));
+            ui.label(RichText::new(format!(
+                "Auto uses Lite on entry-level computers. Lite keeps only short hover feedback, drops the button glow and uses a smaller background image. Using {} now.",
+                if used == swift_core::uimode::Look::Lite { "Lite" } else { "Smooth" })).color(MUTED).small());
+        });
         card(ui, Some("While Minecraft runs"), |ui| {
             play_changed |= ui.checkbox(&mut self.settings.pause_while_playing,
                 "Pause animations and background polling while Minecraft runs").changed();
@@ -2198,6 +2214,13 @@ impl eframe::App for App {
     /// Also runs while the window is minimized, which `ui` does not.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.drain();
+        design::set_look(ctx, swift_core::uimode::resolve(
+            self.settings.ui_mode, self.hardware.tier, performance::graphics_class(&self.hardware)));
+        if let Some(stats) = &mut self.frame_stats {
+            if let Some(summary) = stats.record(ctx.input(|i| i.time)) {
+                eprintln!("{}", summary);
+            }
+        }
         design::set_paused(ctx, !game_watch::should_animate(self.settings.pause_while_playing, self.game.is_some() || self.bench.is_some()));
     }
 

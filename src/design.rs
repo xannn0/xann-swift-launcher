@@ -1,7 +1,7 @@
 //! The Home screen and sidebar, laid out from the 1672x941 reference design.
 //! Every position is written in the design's own units and scaled to the window.
 use super::*;
-use swift_core::progress;
+use swift_core::{progress, uimode};
 use eframe::egui::{pos2, vec2, Align2, FontFamily, FontId, Rect, Sense, Stroke, StrokeKind};
 
 pub const DESIGN: egui::Vec2 = egui::vec2(1672.0, 941.0);
@@ -225,14 +225,35 @@ const HOVER: f32 = 0.15;
 const SLIDE: f32 = 0.22;
 
 const PAUSED: &str = "animations-paused";
+const LOOK: &str = "ui-look";
 
 fn paused(ctx: &egui::Context) -> bool {
     ctx.data(|d| d.get_temp(egui::Id::unique(PAUSED))).unwrap_or(false)
 }
 
+pub(super) fn look(ctx: &egui::Context) -> uimode::Look {
+    ctx.data(|d| d.get_temp(egui::Id::unique(LOOK))).unwrap_or_default()
+}
+
+/// egui's own animations (menus, scroll areas) follow the look: short in Lite, default in Smooth.
+fn animation_time(look: uimode::Look) -> f32 {
+    look.seconds(egui::Style::default().animation_time)
+}
+
 /// Animation length in seconds: zero while paused, so egui jumps to the target and stays idle.
 fn secs(ctx: &egui::Context, normal: f32) -> f32 {
-    if paused(ctx) { 0.0 } else { normal }
+    if paused(ctx) { 0.0 } else { look(ctx).seconds(normal) }
+}
+
+/// Chooses Smooth or Lite. Only touches the style when the choice changes.
+pub(super) fn set_look(ctx: &egui::Context, new: uimode::Look) {
+    if look(ctx) == new {
+        return;
+    }
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique(LOOK), new));
+    if !paused(ctx) {
+        ctx.global_style_mut(|s| s.animation_time = animation_time(new));
+    }
 }
 
 /// Turns interface motion off or back on. Only touches the style when the state changes.
@@ -240,14 +261,7 @@ pub(super) fn set_paused(ctx: &egui::Context, pause: bool) {
     if paused(ctx) == pause {
         return;
     }
-    let saved = egui::Id::unique("animation-time-before-pause");
-    if pause {
-        let normal = ctx.global_style().animation_time;
-        ctx.data_mut(|d| d.insert_temp(saved, normal));
-    }
-    let time = if pause { 0.0 } else {
-        ctx.data(|d| d.get_temp(saved)).unwrap_or_else(|| egui::Style::default().animation_time)
-    };
+    let time = if pause { 0.0 } else { animation_time(look(ctx)) };
     ctx.global_style_mut(|s| {
         s.animation_time = time;
         s.visuals.text_cursor.blink = !pause;
@@ -269,7 +283,8 @@ pub(super) fn appear(ctx: &egui::Context, name: &str, key: impl std::hash::Hash 
     if paused(ctx) {
         return 1.0;
     }
-    let t = ((now - start) as f32 / SLIDE).clamp(0.0, 1.0);
+    let length = secs(ctx, SLIDE);
+    let t = if length > 0.0 { ((now - start) as f32 / length).clamp(0.0, 1.0) } else { 1.0 };
     if t < 1.0 {
         ctx.request_repaint();
     }
@@ -388,8 +403,19 @@ impl App {
         sky.add_triangle(0, 1, 2);
         sky.add_triangle(0, 2, 3);
         c.p.add(sky);
+        let lite = look(ui.ctx()) == uimode::Look::Lite;
+        if self.art_lite != lite {
+            self.art = None;
+            self.art_lite = lite;
+        }
         let art = self.art.get_or_insert_with(|| {
-            let image = image::load_from_memory(include_bytes!("../assets/hero.png")).expect("bundled artwork").to_rgba8();
+            let mut image = image::load_from_memory(include_bytes!("../assets/hero.png")).expect("bundled artwork").to_rgba8();
+            let scale = look(ui.ctx()).hero_scale();
+            if scale < 1.0 {
+                // Smaller texture: less memory and less to sample each frame. Drawn at the same size.
+                let (w, h) = ((image.width() as f32 * scale) as u32, (image.height() as f32 * scale) as u32);
+                image = image::imageops::resize(&image, w.max(1), h.max(1), image::imageops::FilterType::Triangle);
+            }
             let size = [image.width() as usize, image.height() as usize];
             ui.ctx().load_texture("hero", egui::ColorImage::from_rgba_unmultiplied(size, image.as_raw()), egui::TextureOptions::LINEAR)
         });
@@ -451,7 +477,7 @@ impl App {
         let color = if running { rgb(214, 70, 100) } else if enabled { PURPLE } else { rgb(70, 56, 128) };
         let play = c.rect(265.0, 226.0, 426.0, 75.0);
         let glow = ui.ctx().animate_bool_with_time(egui::Id::unique("play-glow"), enabled && ui.rect_contains_pointer(play), secs(ui.ctx(), SLIDE));
-        for ring in 1..=3 {
+        for ring in 1..=look(ui.ctx()).glow_rings() {
             let spread = ring as f32 * 4.0 * glow;
             c.fill(play.expand(spread * c.k), 16.0 + spread, color.gamma_multiply(0.14 * glow));
         }
@@ -982,6 +1008,44 @@ mod tests {
     fn paused_interface_stops_asking_for_frames() {
         assert!(animating(false));
         assert!(!animating(true));
+    }
+
+    /// Frames over `seconds` of a screen that never changes: it may animate in at first, then must go quiet.
+    fn quiet_after(look: uimode::Look, seconds: f64) -> bool {
+        let ctx = egui::Context::default();
+        set_look(&ctx, look);
+        let mut wants_more = true;
+        let frames = (seconds * 60.0) as usize;
+        for frame in 0..frames {
+            let input = egui::RawInput { time: Some(10.0 + frame as f64 / 60.0), ..Default::default() };
+            let mut output = ctx.run_ui(input, |ui| {
+                appear(ui.ctx(), "page", 1u8);
+                ui.ctx().animate_bool_with_time(egui::Id::unique("hover"), false, secs(ui.ctx(), HOVER));
+            });
+            output.textures_delta.clear();
+            wants_more = ctx.has_requested_repaint();
+        }
+        !wants_more
+    }
+
+    #[test]
+    fn idle_is_idle_in_every_look() {
+        for look in [uimode::Look::Smooth, uimode::Look::Lite] {
+            assert!(quiet_after(look, 1.0), "{:?} keeps asking for frames", look);
+        }
+        // Lite finishes its page fade well before Smooth does.
+        assert!(quiet_after(uimode::Look::Lite, 0.25));
+        assert!(!quiet_after(uimode::Look::Smooth, 0.1));
+    }
+
+    #[test]
+    fn lite_changes_the_animation_time_and_switching_back_restores_it() {
+        let ctx = egui::Context::default();
+        let normal = ctx.global_style().animation_time;
+        set_look(&ctx, uimode::Look::Lite);
+        assert!(ctx.global_style().animation_time <= uimode::LITE_MAX_SECONDS);
+        set_look(&ctx, uimode::Look::Smooth);
+        assert_eq!(ctx.global_style().animation_time, normal);
     }
 
     #[test]
