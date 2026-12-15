@@ -180,3 +180,17 @@ mod tests {
         assert_eq!(cleared.into_inner(), vec![PathBuf::from("ours")]);
     }
 }
+
+/// Blocks until the process behind `handle` exits. Returns false if waiting failed.
+#[cfg(windows)]
+pub(crate) fn wait_for_process(handle: &std::os::windows::io::OwnedHandle) -> bool {
+    use std::os::windows::io::{AsRawHandle, RawHandle};
+    const INFINITE: u32 = 0xFFFF_FFFF;
+    const WAIT_OBJECT_0: u32 = 0;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn WaitForSingleObject(handle: RawHandle, milliseconds: u32) -> u32;
+    }
+    // SAFETY: the handle is owned by the caller and stays open for the whole wait.
+    unsafe { WaitForSingleObject(handle.as_raw_handle(), INFINITE) == WAIT_OBJECT_0 }
+}

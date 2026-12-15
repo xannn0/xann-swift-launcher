@@ -11,6 +11,7 @@
 //! your own Microsoft account. Nothing runs in the background while you play.
 
 pub mod auth;
+pub mod game_watch;
 pub mod mods;
 pub mod modpacks;
 pub mod performance;

@@ -223,6 +223,37 @@ impl Canvas {
 const HOVER: f32 = 0.15;
 const SLIDE: f32 = 0.22;
 
+const PAUSED: &str = "animations-paused";
+
+fn paused(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp(egui::Id::unique(PAUSED))).unwrap_or(false)
+}
+
+/// Animation length in seconds: zero while paused, so egui jumps to the target and stays idle.
+fn secs(ctx: &egui::Context, normal: f32) -> f32 {
+    if paused(ctx) { 0.0 } else { normal }
+}
+
+/// Turns interface motion off or back on. Only touches the style when the state changes.
+pub(super) fn set_paused(ctx: &egui::Context, pause: bool) {
+    if paused(ctx) == pause {
+        return;
+    }
+    let saved = egui::Id::unique("animation-time-before-pause");
+    if pause {
+        let normal = ctx.global_style().animation_time;
+        ctx.data_mut(|d| d.insert_temp(saved, normal));
+    }
+    let time = if pause { 0.0 } else {
+        ctx.data(|d| d.get_temp(saved)).unwrap_or_else(|| egui::Style::default().animation_time)
+    };
+    ctx.global_style_mut(|s| {
+        s.animation_time = time;
+        s.visuals.text_cursor.blink = !pause;
+    });
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique(PAUSED), pause));
+}
+
 /// 0 → 1 (easing out) each time `key` changes, so new content can fade in.
 pub(super) fn appear(ctx: &egui::Context, name: &str, key: impl std::hash::Hash + std::fmt::Debug) -> f32 {
     let now = ctx.input(|i| i.time);
@@ -234,6 +265,9 @@ pub(super) fn appear(ctx: &egui::Context, name: &str, key: impl std::hash::Hash 
         }
         seen.1
     });
+    if paused(ctx) {
+        return 1.0;
+    }
     let t = ((now - start) as f32 / SLIDE).clamp(0.0, 1.0);
     if t < 1.0 {
         ctx.request_repaint();
@@ -244,7 +278,7 @@ pub(super) fn appear(ctx: &egui::Context, name: &str, key: impl std::hash::Hash 
 /// A clickable area whose background fades brighter on hover and dips when pressed.
 fn hit(ui: &egui::Ui, c: &Canvas, id: impl std::hash::Hash + std::fmt::Debug, r: Rect, radius: f32, fill: Color32) -> egui::Response {
     let response = ui.interact(r, ui.scope_id().with(id), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-    let t = ui.ctx().animate_bool_with_time(response.id, response.hovered() && ui.is_enabled(), HOVER);
+    let t = ui.ctx().animate_bool_with_time(response.id, response.hovered() && ui.is_enabled(), secs(ui.ctx(), HOVER));
     let painted = if response.is_pointer_button_down_on() { r.shrink(2.0 * c.k) } else { r };
     if fill != Color32::TRANSPARENT {
         c.fill(painted, radius, fill.lerp_to_gamma(fill.gamma_multiply(1.18), t));
@@ -257,7 +291,7 @@ fn hit(ui: &egui::Ui, c: &Canvas, id: impl std::hash::Hash + std::fmt::Debug, r:
 /// A coloured edge that fades in while the pointer is over a card.
 fn hover_edge(ui: &egui::Ui, c: &Canvas, id: impl std::hash::Hash + std::fmt::Debug, r: Rect, radius: f32) {
     let over = ui.rect_contains_pointer(r);
-    let t = ui.ctx().animate_bool_with_time(ui.scope_id().with(("edge", egui::Id::unique(id))), over, HOVER);
+    let t = ui.ctx().animate_bool_with_time(ui.scope_id().with(("edge", egui::Id::unique(id))), over, secs(ui.ctx(), HOVER));
     if t > 0.0 {
         c.outline(r, radius, LILAC.gamma_multiply(0.7 * t));
     }
@@ -305,7 +339,7 @@ impl App {
             Page::Settings => 470.0,
             Page::About => 535.0,
         };
-        let at = ui.ctx().animate_value_with_time(egui::Id::unique("nav-highlight"), target, SLIDE);
+        let at = ui.ctx().animate_value_with_time(egui::Id::unique("nav-highlight"), target, secs(ui.ctx(), SLIDE));
         let highlight = rgb(48, 41, 82);
         c.fill(c.rect(15.0, at - 34.0, 40.0, 68.0), 14.0, PURPLE);
         c.fill(c.rect(20.0, at - 34.0, 181.0, 68.0), 12.0, highlight);
@@ -401,7 +435,7 @@ impl App {
         c.text(287.0, 182.0, "Minecraft Java Edition", 19.0, Weight::Regular, TEXT);
 
         let playable = self.status.is_some() || self.active_pack().is_some();
-        let running = self.game_process.is_some();
+        let running = self.game.is_some();
         let ready = matches!(self.versions, Versions::Ready(_)) && !self.selected.is_empty();
         let (label, icon) = match self.busy {
             Some(Task::Launch) => ("STARTING...".to_string(), None),
@@ -414,7 +448,7 @@ impl App {
         let enabled = self.busy.is_none() && (running || playable || ready);
         let color = if running { rgb(214, 70, 100) } else if enabled { PURPLE } else { rgb(70, 56, 128) };
         let play = c.rect(265.0, 226.0, 426.0, 75.0);
-        let glow = ui.ctx().animate_bool_with_time(egui::Id::unique("play-glow"), enabled && ui.rect_contains_pointer(play), SLIDE);
+        let glow = ui.ctx().animate_bool_with_time(egui::Id::unique("play-glow"), enabled && ui.rect_contains_pointer(play), secs(ui.ctx(), SLIDE));
         for ring in 1..=3 {
             let spread = ring as f32 * 4.0 * glow;
             c.fill(play.expand(spread * c.k), 16.0 + spread, color.gamma_multiply(0.14 * glow));
@@ -452,7 +486,7 @@ impl App {
         });
         if self.busy == Some(Task::Install) {
             c.fill(c.rect(265.0, 386.0, 426.0, 6.0), 3.0, CHIP);
-            c.fill(c.rect(265.0, 386.0, 426.0 * ui.ctx().animate_value_with_time(egui::Id::unique("home-progress"), self.progress.clamp(0.0, 1.0), SLIDE), 6.0), 3.0, LILAC);
+            c.fill(c.rect(265.0, 386.0, 426.0 * ui.ctx().animate_value_with_time(egui::Id::unique("home-progress"), self.progress.clamp(0.0, 1.0), secs(ui.ctx(), SLIDE)), 6.0), 3.0, LILAC);
         } else if let Some((text, color)) = message {
             c.para(265.0, 384.0, &text, 15.0, Weight::Regular, color, 640.0, 1);
         }
@@ -684,12 +718,12 @@ impl App {
         for (_, name, _, x, width) in tabs {
             let id = ui.scope_id().with(("tab", name));
             let hovered = ui.ctx().read_response(id).is_some_and(|r| r.hovered());
-            let t = ui.ctx().animate_bool_with_time(id.with("back"), hovered, HOVER);
+            let t = ui.ctx().animate_bool_with_time(id.with("back"), hovered, secs(ui.ctx(), HOVER));
             c.fill(c.rect(x, 661.0, width, 46.0), 12.0, CARD.lerp_to_gamma(CARD.gamma_multiply(1.18), t));
         }
         if let Some((_, _, _, x, width)) = tabs.into_iter().find(|t| t.0 == tab) {
-            let x = ui.ctx().animate_value_with_time(egui::Id::unique("tab-x"), x, SLIDE);
-            let width = ui.ctx().animate_value_with_time(egui::Id::unique("tab-width"), width, SLIDE);
+            let x = ui.ctx().animate_value_with_time(egui::Id::unique("tab-x"), x, secs(ui.ctx(), SLIDE));
+            let width = ui.ctx().animate_value_with_time(egui::Id::unique("tab-width"), width, secs(ui.ctx(), SLIDE));
             c.fill(c.rect(x, 661.0, width, 46.0), 12.0, PURPLE);
         }
         for (value, name, icon, x, width) in tabs {
@@ -774,7 +808,7 @@ impl App {
             // Mods belong to Swift profiles, not to modpacks.
             let blocked = tab == DownloadTab::Mods && pack_active;
             let button = c.rect(x + cw - 88.0, 833.0, 74.0, 38.0);
-            let enabled = !item.installed && !busy && !blocked && self.busy.is_none() && self.game_process.is_none();
+            let enabled = !item.installed && !busy && !blocked && self.busy.is_none() && self.game.is_none();
             let fill = if item.installed { rgb(28, 74, 52) } else if enabled { PURPLE } else { rgb(62, 52, 108) };
             let mut response = hit(ui, c, ("install", &item.slug), button, 10.0, fill);
             if blocked {
@@ -867,7 +901,7 @@ impl App {
         let ready = matches!(self.versions, Versions::Ready(_)) && !self.selected.is_empty();
         let label = if installed { format!("Update {}", self.selected) } else { format!("Install {}", self.selected) };
         self.home_body(ui);
-        if ui.add_enabled(ready && self.busy.is_none() && self.game_process.is_none(), primary_button(&label)).clicked() {
+        if ui.add_enabled(ready && self.busy.is_none() && self.game.is_none(), primary_button(&label)).clicked() {
             self.start_install();
         }
         if self.busy.is_some() {
@@ -883,5 +917,44 @@ impl App {
             ui.hyperlink_to("GitHub", "https://github.com/xannn0/xann-swift-launcher");
             ui.label(RichText::new("Interface font: Inter (SIL Open Font License). Not an official Minecraft product.").color(MUTED).small());
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Runs frames without a window and reports whether the last one still wants more.
+    fn animating(pause: bool) -> bool {
+        let ctx = egui::Context::default();
+        set_paused(&ctx, pause);
+        let mut wants_more = false;
+        for (frame, hovered) in [(0, false), (1, false), (2, true), (3, true)] {
+            let input = egui::RawInput { time: Some(10.0 + frame as f64 / 600.0), ..Default::default() };
+            let mut output = ctx.run_ui(input, |ui| {
+                appear(ui.ctx(), "page", 1u8);
+                let id = egui::Id::unique("hover");
+                ui.ctx().animate_bool_with_time(id, hovered, secs(ui.ctx(), HOVER));
+            });
+            output.textures_delta.clear(); // no renderer in this test
+            wants_more = ctx.has_requested_repaint();
+        }
+        wants_more
+    }
+
+    #[test]
+    fn paused_interface_stops_asking_for_frames() {
+        assert!(animating(false));
+        assert!(!animating(true));
+    }
+
+    #[test]
+    fn resuming_restores_the_animation_time() {
+        let ctx = egui::Context::default();
+        let normal = ctx.global_style().animation_time;
+        set_paused(&ctx, true);
+        assert_eq!(ctx.global_style().animation_time, 0.0);
+        set_paused(&ctx, false);
+        assert_eq!(ctx.global_style().animation_time, normal);
     }
 }

@@ -8,6 +8,7 @@ use std::process::Child;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::thread;
 use swift_core::auth::{self, MicrosoftAccount};
+use swift_core::game_watch::{self, AfterLaunch, RunningGame};
 use swift_core::mods::{self, Extra, ModHit};
 use swift_core::settings::{self, Settings};
 use swift_core::update::{self, Release, Source, Staged};
@@ -31,6 +32,7 @@ enum Msg {
     Progress(f32),
     Finished { what: Task, result: Res<()> },
     Launched(Res<Child>),
+    GameExited { id: u64, result: Res<()> },
     Checked(Res<Option<Release>>),
     DownloadProgress(u64, u64),
     Staged(Res<Staged>),
@@ -121,7 +123,10 @@ struct App {
     hardware: performance::Hardware,
     mods: Vec<ModChoice>,
     busy: Option<Task>,
-    game_process: Option<Child>,
+    game: Option<RunningGame>,
+    /// Numbers each launch so a late exit message from an earlier game is ignored.
+    game_id: u64,
+    minimized_for_game: bool,
     progress: f32,
     log: Vec<String>,
     last_error: Option<String>,
@@ -221,7 +226,9 @@ impl App {
             hardware,
             mods: MODS.iter().map(|m| ModChoice { slug: m.0, label: m.1, about: m.2, on: settings.culling_extras || !CULLING_EXTRAS.contains(&m.0) }).collect(),
             busy: None,
-            game_process: None,
+            game: None,
+            game_id: 0,
+            minimized_for_game: false,
             progress: 0.0,
             log: Vec::new(),
             last_error: None,
@@ -468,7 +475,7 @@ impl App {
 
     /// Switching is blocked while something is running or writing into a profile.
     fn can_switch(&self) -> bool {
-        self.busy.is_none() && self.game_process.is_none() && self.mod_busy.is_none()
+        self.busy.is_none() && self.game.is_none() && self.mod_busy.is_none()
             && self.resource_busy.is_none() && self.modpack_busy.is_none()
     }
 
@@ -558,11 +565,39 @@ impl App {
 
     fn stop_game(&mut self) {
         self.confirm_stop = false;
-        if let Some(mut child) = self.game_process.take() {
-            match child.kill() {
-                Ok(()) => { let _ = child.wait(); self.log.push("Minecraft stopped.".into()); }
-                Err(e) => { self.last_error = Some(format!("Could not stop Minecraft: {}", e)); self.game_process = Some(child); }
+        if let Some(game) = self.game.take() {
+            match game.stop() {
+                Ok(()) => self.log.push("Minecraft stopped.".into()),
+                Err(e) => { self.last_error = Some(e); self.game = Some(game); }
             }
+        }
+    }
+
+    /// Watches a freshly started game and applies the "after Minecraft starts" choice.
+    fn game_started(&mut self, child: Child) {
+        self.game_id += 1;
+        let id = self.game_id;
+        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+        self.game = Some(RunningGame::watch(child, move |result| {
+            let _ = tx.send(Msg::GameExited { id, result });
+            ctx.request_repaint();
+        }));
+        match game_watch::action_after_launch(self.settings.after_launch, true) {
+            AfterLaunch::KeepOpen => {}
+            AfterLaunch::Minimize => {
+                self.minimized_for_game = true;
+                self.ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+            }
+            AfterLaunch::Close => self.ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+        }
+    }
+
+    fn game_ended(&mut self) {
+        self.game = None;
+        self.confirm_stop = false;
+        if std::mem::take(&mut self.minimized_for_game) {
+            self.ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            self.ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
     }
 
@@ -753,12 +788,18 @@ impl App {
                         }
                     }
                 }
+                Msg::GameExited { id, result } => {
+                    if id == self.game_id && self.game.is_some() {
+                        if let Err(e) = result { self.last_error = Some(e); }
+                        self.game_ended();
+                    }
+                }
                 Msg::Log(l) => self.log.push(l),
                 Msg::Progress(p) => self.progress = p,
                 Msg::Launched(result) => {
                     self.busy = None;
                     match result {
-                        Ok(child) => { self.game_process = Some(child); self.last_error = None; }
+                        Ok(child) => { self.last_error = None; self.game_started(child); }
                         Err(e) => { self.last_error = Some(e.clone()); self.log.push(format!("Error: {}", e)); }
                     }
                 }
@@ -801,25 +842,6 @@ impl App {
                     self.upd_error = Some(e);
                 }
             }
-        }
-        let mut exited = false;
-        if let Some(child) = self.game_process.as_mut() {
-            match child.try_wait() {
-                Ok(Some(_)) => exited = true,
-                Ok(None) => {}
-                Err(e) => {
-                    self.last_error = Some(format!("Could not monitor Minecraft: {}", e));
-                    exited = true;
-                }
-            }
-        }
-        if exited {
-            self.game_process = None;
-            self.confirm_stop = false;
-            self.ctx.request_repaint();
-        } else if self.game_process.is_some() {
-            // Keep checking the child even when the launcher is otherwise idle.
-            self.ctx.request_repaint_after(std::time::Duration::from_millis(500));
         }
     }
 
@@ -1196,7 +1218,7 @@ impl App {
             }
             let text = if self.confirm_remove { "Click again to confirm" } else { "Remove Swift" };
             let color = if self.confirm_remove { BAD } else { TEXT };
-            let resp = ui.add_enabled(!busy && self.active_pack().is_none() && self.game_process.is_none() && (self.status.is_some() || self.confirm_remove), egui::Button::new(RichText::new(text).color(color)));
+            let resp = ui.add_enabled(!busy && self.active_pack().is_none() && self.game.is_none() && (self.status.is_some() || self.confirm_remove), egui::Button::new(RichText::new(text).color(color)));
             if resp.clicked() {
                 if self.confirm_remove {
                     self.start_remove();
@@ -1384,7 +1406,7 @@ impl App {
     }
 
     fn start_modpack_remove(&mut self, pack: modpacks::InstalledModpack) {
-        if self.modpack_busy.is_some() || self.game_process.is_some() { return; }
+        if self.modpack_busy.is_some() || self.game.is_some() { return; }
         self.modpack_busy = Some(pack.slug.clone());
         self.modpack_activity = Some(format!("Removing {}...", pack.title));
         self.modpack_error = None;
@@ -1398,7 +1420,7 @@ impl App {
     }
 
     fn start_modpack_launch(&mut self, pack: modpacks::InstalledModpack) {
-        if self.busy.is_some() || self.game_process.is_some() { return; }
+        if self.busy.is_some() || self.game.is_some() { return; }
         if self.can_switch() {
             self.select_pack(Some(Self::pack_key(&pack)));
         }
@@ -1450,13 +1472,13 @@ impl App {
                             ui.label(RichText::new(format!("{} · {} · {}", pack.minecraft_version, pack.loader, pack.loader_version)).color(MUTED).small());
                         });
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.add_enabled(self.busy.is_none() && self.game_process.is_none(), egui::Button::new("Play").fill(ACCENT).corner_radius(8)).clicked() {
+                            if ui.add_enabled(self.busy.is_none() && self.game.is_none(), egui::Button::new("Play").fill(ACCENT).corner_radius(8)).clicked() {
                                 launch = Some(pack.clone());
                             }
                             let key = format!("{}-{}", pack.slug, pack.minecraft_version);
                             let asking = self.confirm_pack_remove.as_ref() == Some(&key);
                             let label = if asking { "Delete pack and its worlds" } else { "Remove" };
-                            let idle = self.busy.is_none() && self.modpack_busy.is_none() && self.game_process.is_none();
+                            let idle = self.busy.is_none() && self.modpack_busy.is_none() && self.game.is_none();
                             if ui.add_enabled(idle, egui::Button::new(RichText::new(label).color(if asking { BAD } else { TEXT }))).clicked() {
                                 if asking {
                                     self.confirm_pack_remove = None;
@@ -1742,7 +1764,7 @@ impl App {
             let _ = settings::save(&self.settings);
         }
         let class = performance::graphics_class(&self.hardware);
-        let game_running = self.game_process.is_some();
+        let game_running = self.game.is_some();
         let mut apply_fps = false;
         let mut video_changed = false;
         let fps_note = self.fps_profile_note.clone();
@@ -1781,6 +1803,23 @@ impl App {
             for m in self.mods.iter_mut().filter(|m| CULLING_EXTRAS.contains(&m.slug)) {
                 m.on = on;
             }
+            let _ = settings::save(&self.settings);
+        }
+        let mut play_changed = false;
+        card(ui, Some("While Minecraft runs"), |ui| {
+            play_changed |= ui.checkbox(&mut self.settings.pause_while_playing,
+                "Pause animations and background polling while Minecraft runs").changed();
+            ui.horizontal_wrapped(|ui| {
+                ui.label("After Minecraft starts");
+                for choice in AfterLaunch::ALL {
+                    play_changed |= ui.radio_value(&mut self.settings.after_launch, choice, choice.label()).changed();
+                }
+            });
+            if self.settings.after_launch == AfterLaunch::Close {
+                ui.label(RichText::new("After closing, Swift can no longer track or stop the game. The game keeps running.").color(WARN));
+            }
+        });
+        if play_changed {
             let _ = settings::save(&self.settings);
         }
         let (mut priority_changed, mut gpu_changed) = (false, false);
@@ -2011,8 +2050,13 @@ impl App {
 }
 
 impl eframe::App for App {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    /// Also runs while the window is minimized, which `ui` does not.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.drain();
+        design::set_paused(ctx, !game_watch::should_animate(self.settings.pause_while_playing, self.game.is_some()));
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.fit_window(&ctx);
         if self.page == Page::Mods { self.ensure_mods(); }

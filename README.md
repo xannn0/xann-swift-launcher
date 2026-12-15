@@ -29,6 +29,7 @@ The Performance page detects installed and currently available system RAM, then 
 
 - Automatic heap size follows your hardware tier (entry-level, balanced or high-performance).
 
+- While Minecraft runs, the launcher waits for the game to exit instead of polling it from the window, and (by default) stops its animations. It can stay open, minimize until the game exits, or close; after closing it can no longer track or stop the game.
 - Windows tweaks: the game can run at high CPU priority (off by default) and is set to the high-performance GPU unless you already chose one in Windows (on by default).
 - A new Swift profile starts with video settings matched to its hardware tier and GPU age. An existing `options.txt` is never overwritten, and modpacks keep their own defaults.
 - More Culling and Sodium Extra are part of the Fabric performance mod set (can be turned off on the Performance page).
