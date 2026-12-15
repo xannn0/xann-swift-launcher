@@ -16,6 +16,7 @@ pub mod game_watch;
 pub mod mods;
 pub mod modpacks;
 pub mod performance;
+pub mod progress;
 pub mod resource_packs;
 pub mod settings;
 pub mod update;

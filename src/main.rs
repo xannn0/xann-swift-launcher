@@ -139,6 +139,8 @@ struct App {
     bench_note: Option<(bool, String)>,
     presentmon_input: String,
     progress: f32,
+    /// Eased version of `progress` that the install bar actually draws.
+    bar: swift_core::progress::Smooth,
     log: Vec<String>,
     last_error: Option<String>,
     fps_profile_note: Option<(bool, String)>,
@@ -245,6 +247,7 @@ impl App {
             bench_note: None,
             presentmon_input: settings.presentmon_path.clone().unwrap_or_default(),
             progress: 0.0,
+            bar: Default::default(),
             log: Vec::new(),
             last_error: None,
             fps_profile_note: None,
@@ -522,6 +525,7 @@ impl App {
         self.mod_hits.clear();
         self.mod_game.clear();
         self.progress = 0.0;
+        self.bar.reset();
         self.last_error = None;
         self.confirm_remove = false;
     }
@@ -679,6 +683,7 @@ impl App {
     fn begin(&mut self, task: Task) {
         self.busy = Some(task);
         self.progress = 0.0;
+        self.bar.reset();
         self.log.clear();
         self.last_error = None;
         self.confirm_remove = false;
@@ -861,7 +866,10 @@ impl App {
                     });
                 }
                 Msg::Log(l) => self.log.push(l),
-                Msg::Progress(p) => self.progress = p,
+                Msg::Progress(p) => {
+                    self.bar.set_target(p);
+                    self.progress = self.bar.target();
+                }
                 Msg::Launched(result) => {
                     self.busy = None;
                     match result {
@@ -876,9 +884,17 @@ impl App {
                     self.extras = mods::list_extras(&game_dir(&self.mc_dir));
                     self.mod_game.clear(); // re-run the mod search for the new version
                     match result {
-                        Ok(()) => self.progress = if what == Task::Install { 1.0 } else { 0.0 },
+                        Ok(()) => {
+                            if what == Task::Install {
+                                self.bar.set_target(1.0);
+                            } else {
+                                self.bar.reset();
+                            }
+                            self.progress = self.bar.target();
+                        }
                         Err(e) => {
                             self.progress = 0.0;
+                            self.bar.reset();
                             self.log.push(format!("Error: {}", e));
                             self.last_error = Some(e);
                         }

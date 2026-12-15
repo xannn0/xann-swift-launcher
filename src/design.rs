@@ -1,6 +1,7 @@
 //! The Home screen and sidebar, laid out from the 1672x941 reference design.
 //! Every position is written in the design's own units and scaled to the window.
 use super::*;
+use swift_core::progress;
 use eframe::egui::{pos2, vec2, Align2, FontFamily, FontId, Rect, Sense, Stroke, StrokeKind};
 
 pub const DESIGN: egui::Vec2 = egui::vec2(1672.0, 941.0);
@@ -439,7 +440,7 @@ impl App {
         let ready = matches!(self.versions, Versions::Ready(_)) && !self.selected.is_empty();
         let (label, icon) = match self.busy {
             Some(Task::Launch) => ("STARTING...".to_string(), None),
-            Some(Task::Install) => (format!("INSTALLING {}%", (self.progress * 100.0) as u32), None),
+            Some(Task::Install) => (format!("INSTALLING {}%", (self.bar.shown() * 100.0).round() as u32), None),
             Some(Task::Remove) => ("REMOVING...".to_string(), None),
             Some(Task::Benchmark) => ("BENCHMARKING...".to_string(), None),
             None if running => ("STOP".to_string(), Some(Icon::Stop)),
@@ -486,8 +487,7 @@ impl App {
             self.notice.as_ref().map(|n| (n.text.clone(), if n.good { GREEN } else { WARN }))
         });
         if self.busy == Some(Task::Install) {
-            c.fill(c.rect(265.0, 386.0, 426.0, 6.0), 3.0, CHIP);
-            c.fill(c.rect(265.0, 386.0, 426.0 * ui.ctx().animate_value_with_time(egui::Id::unique("home-progress"), self.progress.clamp(0.0, 1.0), secs(ui.ctx(), SLIDE)), 6.0), 3.0, LILAC);
+            self.install_bar(ui, c);
         } else if let Some((text, color)) = message {
             c.para(265.0, 384.0, &text, 15.0, Weight::Regular, color, 640.0, 1);
         }
@@ -906,7 +906,42 @@ impl App {
             self.start_install();
         }
         if self.busy.is_some() {
-            ui.add(egui::ProgressBar::new(self.progress).fill(ACCENT).show_percentage());
+            ui.add(egui::ProgressBar::new(self.bar.shown()).fill(ACCENT).show_percentage());
+        }
+    }
+
+    /// The Home install bar: an eased fill, a moving highlight while the installer reports nothing,
+    /// and the current step underneath.
+    fn install_bar(&mut self, ui: &egui::Ui, c: &Canvas) {
+        const X: f32 = 265.0;
+        const Y: f32 = 380.0;
+        const W: f32 = 426.0;
+        let ctx = ui.ctx();
+        let now = ctx.input(|i| i.time);
+        let instant = paused(ctx);
+        let moving = self.bar.step(now, instant);
+        let width = W * self.bar.shown();
+        c.fill(c.rect(X, Y, W, 6.0), 3.0, CHIP);
+        if width > 0.5 {
+            c.fill(c.rect(X, Y, width, 6.0), 3.0, LILAC);
+        }
+        let waiting = self.bar.stalled() && !instant;
+        if waiting {
+            // A soft highlight sweeps across the unfilled part of the bar and the fill alike.
+            let glow = 90.0;
+            let x = X + (W - glow) * progress::sweep(ui.input(|i| i.time));
+            let r = Rect::from_min_max(c.pt(x, Y), c.pt(x + glow, Y + 6.0));
+            c.fill(r, 3.0, Color32::from_white_alpha(46));
+        }
+        // 60 fps only while something is actually moving; otherwise just often enough to notice a stall.
+        if moving || waiting {
+            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        } else {
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        }
+        let step = self.log.iter().rev().find(|l| !l.trim().is_empty()).map(|l| l.trim().trim_start_matches(['+', '=', ' ']).to_string());
+        if let Some(step) = step {
+            c.para(X, 392.0, &step, 12.0, Weight::Regular, MUTED, W, 1);
         }
     }
 
