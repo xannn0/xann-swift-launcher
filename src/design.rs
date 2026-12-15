@@ -1,7 +1,9 @@
 //! The Home screen and sidebar, laid out from the 1672x941 reference design.
 //! Every position is written in the design's own units and scaled to the window.
 use super::*;
-use swift_core::{progress, uimode};
+use swift_core::{glass, progress, uimode};
+use crate::glass_gl;
+use std::sync::Arc;
 use eframe::egui::{pos2, vec2, Align2, FontFamily, FontId, Rect, Sense, Stroke, StrokeKind};
 
 pub const DESIGN: egui::Vec2 = egui::vec2(1672.0, 941.0);
@@ -267,6 +269,84 @@ pub(super) fn set_paused(ctx: &egui::Context, pause: bool) {
         s.visuals.text_cursor.blink = !pause;
     });
     ctx.data_mut(|d| d.insert_temp(egui::Id::unique(PAUSED), pause));
+}
+
+const GAME_RUNNING: &str = "glass-game-running";
+
+/// Tells the glass windows whether Minecraft is running (they drop the blur then).
+pub(super) fn set_game_running(ctx: &egui::Context, running: bool) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique(GAME_RUNNING), running));
+}
+
+fn glass_shared(ctx: &egui::Context) -> Arc<glass_gl::Shared> {
+    ctx.data_mut(|d| d.get_temp_mut_or_insert_with(egui::Id::unique("glass-shared"), || Arc::new(glass_gl::Shared::default())).clone())
+}
+
+fn glass_off_by_env() -> bool {
+    static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *OFF.get_or_init(|| glass::disabled_by_env(std::env::var("SWIFT_GLASS").ok().as_deref()))
+}
+
+/// Call every frame a glass window is NOT shown, so its fade-in starts from zero next time.
+pub(super) fn glass_closed(ctx: &egui::Context, name: &str) {
+    ctx.animate_bool_with_time(egui::Id::unique(("glass-fade", name)), false, 0.0);
+}
+
+const GLASS_TINT: Color32 = Color32::from_rgba_premultiplied(34, 26, 66, 170);
+
+/// Shows `window` as frosted glass over whatever is behind it: a blurred, tinted copy of the
+/// screen when that is possible, otherwise a dimmed screen and a solid tinted panel.
+pub(super) fn glass_window<R>(
+    ctx: &egui::Context,
+    name: &str,
+    window: egui::Window<'_>,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> Option<egui::InnerResponse<Option<R>>> {
+    let shared = glass_shared(ctx);
+    let mode = glass::choose(glass::Conditions {
+        look: look(ctx),
+        minimized: ctx.input(|i| i.viewport().minimized.unwrap_or(false)),
+        game_running: ctx.data(|d| d.get_temp(egui::Id::unique(GAME_RUNNING))).unwrap_or(false),
+        disabled_by_env: glass_off_by_env(),
+        gl_failed: shared.failed(),
+    });
+    let fade = ctx.animate_bool_with_time(egui::Id::unique(("glass-fade", name)), true, secs(ctx, glass::FADE_SECONDS));
+    let style = ctx.global_style();
+    let radius = style.visuals.window_corner_radius.nw as f32;
+    let screen = ctx.content_rect();
+
+    let mut frame = egui::Frame::window(&style).stroke(Stroke::NONE);
+    frame = match mode {
+        glass::Glass::Blur => frame.fill(Color32::TRANSPARENT),
+        glass::Glass::Scrim => {
+            let dim = Color32::from_rgba_unmultiplied(8, 6, 18, (120.0 * fade) as u8);
+            ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::unique("glass-scrim"))).rect_filled(screen, 0.0, dim);
+            frame.fill(Color32::from_rgba_unmultiplied(30, 26, 54, 240))
+        }
+    };
+
+    let shown = window.frame(frame).show(ctx, add_contents);
+    if let Some(shown) = &shown {
+        let painter = ctx.layer_painter(shown.response.layer_id);
+        let rect = shown.response.rect.intersect(screen);
+        if mode == glass::Glass::Blur && rect.is_positive() {
+            // The window's frame (shadow and a transparent fill) is the first shape of its layer,
+            // drawn before the title bar and contents. The glass goes right after it, so text stays on top.
+            let glass = glass_gl::shape(&shared, rect, GLASS_TINT, radius, fade);
+            ctx.graphics_mut(|g| {
+                if let Some(list) = g.get_mut(shown.response.layer_id) {
+                    if !list.is_empty() {
+                        list.mutate_shape(egui::layers::ShapeIdx(0), |clipped| {
+                            let frame = std::mem::replace(&mut clipped.shape, egui::Shape::Noop);
+                            clipped.shape = egui::Shape::Vec(vec![frame, glass]);
+                        });
+                    }
+                }
+            });
+        }
+        painter.rect_stroke(shown.response.rect, radius, Stroke::new(1.0, Color32::from_white_alpha((56.0 * fade) as u8)), StrokeKind::Inside);
+    }
+    shown
 }
 
 /// 0 → 1 (easing out) each time `key` changes, so new content can fade in.
@@ -865,9 +945,11 @@ impl App {
 
     pub(super) fn design_stop_dialog(&mut self, ctx: &egui::Context) {
         if !self.confirm_stop {
+            glass_closed(ctx, "stop");
             return;
         }
-        egui::Window::new("Stop Minecraft?").collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {
+        let window = egui::Window::new("Stop Minecraft?").collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0));
+        glass_window(ctx, "stop", window, |ui| {
             ui.set_max_width(360.0);
             ui.label(RichText::new("Force-stopping can interrupt saving and may lose unsaved world progress. Close Minecraft normally if possible.").color(WARN));
             ui.horizontal(|ui| {

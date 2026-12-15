@@ -18,6 +18,7 @@ use swift_core::update::{self, Release, Source, Staged};
 use swift_core::*;
 
 mod design;
+mod glass_gl;
 
 const ACCENT: Color32 = Color32::from_rgb(112, 78, 236);
 const WARN: Color32 = Color32::from_rgb(245, 190, 96);
@@ -2155,17 +2156,20 @@ impl App {
         }
     }
     fn profiles_window(&mut self, ctx: &egui::Context) {
-        if !self.profiles_open { return; }
+        if !self.profiles_open {
+            design::glass_closed(ctx, "account");
+            return;
+        }
         let mut open = self.profiles_open;
         let mut save_offline = false;
         let mut start_login = false;
         let mut sign_out = false;
-        egui::Window::new("Account")
+        let window = egui::Window::new("Account")
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
-            .default_width(360.0)
-            .show(ctx, |ui| {
+            .default_width(360.0);
+        design::glass_window(ctx, "account", window, |ui| {
                 ui.label(RichText::new("Choose how you sign in.").color(MUTED));
                 ui.add_space(8.0);
                 if let Some(account) = &self.microsoft_account {
@@ -2221,6 +2225,7 @@ impl eframe::App for App {
                 eprintln!("{}", summary);
             }
         }
+        design::set_game_running(ctx, self.game.is_some() || self.bench.is_some());
         design::set_paused(ctx, !game_watch::should_animate(self.settings.pause_while_playing, self.game.is_some() || self.bench.is_some()));
     }
 
