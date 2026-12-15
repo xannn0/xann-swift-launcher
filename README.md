@@ -35,6 +35,7 @@ The Performance page detects installed and currently available system RAM, then 
 - A new Swift profile starts with video settings matched to its hardware tier and GPU age. An existing `options.txt` is never overwritten, and modpacks keep their own defaults.
 - More Culling and Sodium Extra are part of the Fabric performance mod set (can be turned off on the Performance page).
 - Three selectable JVM flag sets: conservative G1 (default), tuned G1, and generational ZGC on Java 21 or newer. On older Java, ZGC falls back to tuned G1.
+- Interface performance (Performance page): Auto picks Lite on entry-level hardware (shorter animations, no glow, smaller hero image); Smooth and Lite can be forced. Windows that open over the main screen use a blur-behind glass look in Smooth, and a dimmed screen in Lite. Set `SWIFT_GLASS=off` to turn the blur off.
 - Every profile (vanilla-account, offline and modpack) starts through one code path, so launch settings apply the same way everywhere.
 
 JVM tuning cannot guarantee a specific FPS. Actual frame rate depends on the player's CPU, GPU, resolution, Minecraft version, world, render distance, and mods. Swift's performance mods (including Sodium and Lithium) handle graphics and game-logic optimization separately from JVM memory settings.
