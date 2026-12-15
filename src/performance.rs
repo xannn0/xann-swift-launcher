@@ -42,6 +42,11 @@ impl Hardware {
             HardwareTier::High => base.min(6),
         }
     }
+    /// The GPU the game is expected to use: the first dedicated one, else the first listed.
+    pub fn primary_gpu(&self) -> String {
+        self.gpus.iter().find(|g| is_discrete_gpu(g)).or_else(|| self.gpus.first())
+            .cloned().unwrap_or_else(|| "unknown".into())
+    }
     pub fn gpu_summary(&self) -> String {
         if self.gpus.is_empty() { "Not detected".into() } else { self.gpus.join(", ") }
     }
@@ -319,6 +324,37 @@ pub fn first_launch_options(class: GraphicsClass) -> Vec<(&'static str, &'static
     options
 }
 
+/// Physical CPU cores, falling back to the thread count where they cannot be read.
+pub fn physical_cores() -> usize {
+    #[cfg(windows)]
+    if let Some(cores) = crate::winsys::physical_cores() {
+        return cores;
+    }
+    #[cfg(target_os = "linux")]
+    if let Ok(text) = fs::read_to_string("/proc/cpuinfo") {
+        let cores = cores_in_cpuinfo(&text);
+        if cores > 0 { return cores; }
+    }
+    logical_cpu_threads()
+}
+
+/// Counts distinct (socket, core) pairs.
+#[cfg(any(target_os = "linux", test))]
+fn cores_in_cpuinfo(text: &str) -> usize {
+    let mut socket = "";
+    let mut seen = std::collections::HashSet::new();
+    for line in text.lines() {
+        if let Some((key, value)) = line.split_once(':') {
+            match key.trim() {
+                "physical id" => socket = value.trim(),
+                "core id" => { seen.insert((socket, value.trim())); }
+                _ => {}
+            }
+        }
+    }
+    seen.len()
+}
+
 pub fn logical_cpu_threads() -> usize {
     std::thread::available_parallelism().map(|count| count.get()).unwrap_or(1)
 }
@@ -371,6 +407,12 @@ mod tests {
     fn profile_keys_round_trip() {
         for p in JvmProfile::ALL { assert_eq!(JvmProfile::from_key(p.key()), Some(p)); }
         assert_eq!(JvmProfile::from_key("nonsense"), None);
+    }
+    #[test]
+    fn hyperthreads_are_counted_once() {
+        let one = |socket, core| format!("processor : 0\nphysical id : {}\ncore id : {}\n", socket, core);
+        let text = [one(0, 0), one(0, 0), one(0, 1), one(1, 0)].concat();
+        assert_eq!(cores_in_cpuinfo(&text), 3);
     }
     #[test]
     fn gpu_classification_handles_common_vendors() {

@@ -194,3 +194,37 @@ pub(crate) fn wait_for_process(handle: &std::os::windows::io::OwnedHandle) -> bo
     // SAFETY: the handle is owned by the caller and stays open for the whole wait.
     unsafe { WaitForSingleObject(handle.as_raw_handle(), INFINITE) == WAIT_OBJECT_0 }
 }
+
+/// The number of physical processor cores.
+#[cfg(windows)]
+pub(crate) fn physical_cores() -> Option<usize> {
+    /// SYSTEM_LOGICAL_PROCESSOR_INFORMATION on x64 (32 bytes).
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    #[allow(dead_code)] // Windows fills every field; only `relationship` is read
+    struct ProcessorInfo {
+        mask: usize,
+        relationship: u32,
+        detail: [u64; 2],
+    }
+    const RELATION_PROCESSOR_CORE: u32 = 0;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetLogicalProcessorInformation(buffer: *mut ProcessorInfo, length: *mut u32) -> i32;
+    }
+    let size = std::mem::size_of::<ProcessorInfo>();
+    let mut bytes = 0u32;
+    // SAFETY: a null buffer with length 0 only asks for the required size.
+    unsafe { GetLogicalProcessorInformation(std::ptr::null_mut(), &mut bytes) };
+    let mut entries = vec![ProcessorInfo { mask: 0, relationship: 0, detail: [0; 2] }; bytes as usize / size];
+    if entries.is_empty() {
+        return None;
+    }
+    bytes = (entries.len() * size) as u32;
+    // SAFETY: `entries` is writable for exactly `bytes` bytes.
+    if unsafe { GetLogicalProcessorInformation(entries.as_mut_ptr(), &mut bytes) } == 0 {
+        return None;
+    }
+    let cores = entries.iter().take(bytes as usize / size).filter(|e| e.relationship == RELATION_PROCESSOR_CORE).count();
+    (cores > 0).then_some(cores)
+}

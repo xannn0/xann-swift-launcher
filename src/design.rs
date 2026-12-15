@@ -441,6 +441,7 @@ impl App {
             Some(Task::Launch) => ("STARTING...".to_string(), None),
             Some(Task::Install) => (format!("INSTALLING {}%", (self.progress * 100.0) as u32), None),
             Some(Task::Remove) => ("REMOVING...".to_string(), None),
+            Some(Task::Benchmark) => ("BENCHMARKING...".to_string(), None),
             None if running => ("STOP".to_string(), Some(Icon::Stop)),
             None if playable => ("PLAY".to_string(), Some(Icon::Play)),
             None => ("INSTALL".to_string(), Some(Icon::Download)),

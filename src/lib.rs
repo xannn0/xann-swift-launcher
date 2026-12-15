@@ -11,6 +11,7 @@
 //! your own Microsoft account. Nothing runs in the background while you play.
 
 pub mod auth;
+pub mod benchmark;
 pub mod game_watch;
 pub mod mods;
 pub mod modpacks;
@@ -769,6 +770,11 @@ pub fn status_in(root: &Path) -> Option<Status> {
 
 /// Launch the installed Fabric profile using a local offline player identity.
 pub fn launch_offline(mc_dir: &Path, username: &str, tuning: &Tuning) -> Res<std::process::Child> {
+    spawn_game(&offline_command(mc_dir, username, tuning)?)
+}
+
+/// Everything needed to start the selected Swift profile offline, without starting it.
+pub(crate) fn offline_command(mc_dir: &Path, username: &str, tuning: &Tuning) -> Res<GameCommand> {
     use mc_launcher_core::prelude::{Account, LaunchOptions, Launcher};
 
     let valid = (3..=16).contains(&username.len())
@@ -793,7 +799,7 @@ pub fn launch_offline(mc_dir: &Path, username: &str, tuning: &Tuning) -> Res<std
         },
     ).map_err(|e| format!("Could not prepare Minecraft launch: {}", e))?;
     add_java_args(&mut command.args, tuning, status.java_major_version);
-    spawn_game(&GameCommand {
+    Ok(GameCommand {
         executable: command.executable,
         args: command.args,
         working_dir: command.working_dir,
