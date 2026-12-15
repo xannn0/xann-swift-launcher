@@ -8,6 +8,12 @@
 - Added a safe video-options update flow that preserves the existing Minecraft options and creates a one-time backup before applying the profile.
 - Kept performance changes opt-in and preserved manual RAM and graphics controls.
 - Preserved the existing purple animated interface, Microsoft sign-in flow, profiles, Fabric support, and Modrinth downloads.
+- Added selectable JVM flag sets: conservative G1 (default), tuned G1, and generational ZGC on Java 21 or newer.
+- Added More Culling and Sodium Extra to the Fabric performance mods (optional).
+- New Swift profiles start with video settings matched to the hardware; an existing options.txt is never overwritten.
+- Added Windows tweaks: optional high CPU priority and a high-performance GPU preference.
+- The launcher now waits for the game to exit instead of polling, can pause its animations while Minecraft runs, and can stay open, minimize, or close after launch.
+- Added a benchmark (Performance page and `swift-launcher-cli --benchmark`) that compares flag sets using an external PresentMon and can reuse the best set for your machine.
 
 ## 1.8.0
 
