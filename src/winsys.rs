@@ -142,45 +142,6 @@ pub(crate) fn forget_with(
     Ok(cleared)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::cell::RefCell;
-    use std::path::PathBuf;
-
-    #[test]
-    fn creation_flags() {
-        assert_eq!(game_creation_flags(false), 0x0800_0000);
-        assert_eq!(game_creation_flags(true), 0x0800_0080);
-    }
-
-    #[test]
-    fn an_existing_choice_is_left_alone() {
-        let sets = RefCell::new(0);
-        let set = |_: &Path| { *sets.borrow_mut() += 1; Ok(()) };
-        prefer_high_performance(Path::new("a"), |_| Ok(Some("GpuPreference=1;".into())), set).unwrap();
-        assert_eq!(*sets.borrow(), 0);
-        prefer_high_performance(Path::new("a"), |_| Ok(None), set).unwrap();
-        assert_eq!(*sets.borrow(), 1);
-        assert!(prefer_high_performance(Path::new("a"), |_| Err("no access".into()), set).is_err());
-    }
-
-    #[test]
-    fn forgetting_only_removes_swifts_value() {
-        let javas: Vec<PathBuf> = ["ours", "players", "none"].iter().map(PathBuf::from).collect();
-        let cleared = RefCell::new(Vec::new());
-        let n = forget_with(&javas,
-            |j| Ok(match j.to_str() {
-                Some("ours") => Some(GPU_HIGH_PERFORMANCE.into()),
-                Some("players") => Some("GpuPreference=1;".into()),
-                _ => None,
-            }),
-            |j| { cleared.borrow_mut().push(j.to_path_buf()); Ok(()) });
-        assert_eq!(n, Ok(1));
-        assert_eq!(cleared.into_inner(), vec![PathBuf::from("ours")]);
-    }
-}
-
 /// Blocks until the process behind `handle` exits. Returns false if waiting failed.
 #[cfg(windows)]
 pub(crate) fn wait_for_process(handle: &std::os::windows::io::OwnedHandle) -> bool {
@@ -227,4 +188,43 @@ pub(crate) fn physical_cores() -> Option<usize> {
     }
     let cores = entries.iter().take(bytes as usize / size).filter(|e| e.relationship == RELATION_PROCESSOR_CORE).count();
     (cores > 0).then_some(cores)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+    use std::path::PathBuf;
+
+    #[test]
+    fn creation_flags() {
+        assert_eq!(game_creation_flags(false), 0x0800_0000);
+        assert_eq!(game_creation_flags(true), 0x0800_0080);
+    }
+
+    #[test]
+    fn an_existing_choice_is_left_alone() {
+        let sets = RefCell::new(0);
+        let set = |_: &Path| { *sets.borrow_mut() += 1; Ok(()) };
+        prefer_high_performance(Path::new("a"), |_| Ok(Some("GpuPreference=1;".into())), set).unwrap();
+        assert_eq!(*sets.borrow(), 0);
+        prefer_high_performance(Path::new("a"), |_| Ok(None), set).unwrap();
+        assert_eq!(*sets.borrow(), 1);
+        assert!(prefer_high_performance(Path::new("a"), |_| Err("no access".into()), set).is_err());
+    }
+
+    #[test]
+    fn forgetting_only_removes_swifts_value() {
+        let javas: Vec<PathBuf> = ["ours", "players", "none"].iter().map(PathBuf::from).collect();
+        let cleared = RefCell::new(Vec::new());
+        let n = forget_with(&javas,
+            |j| Ok(match j.to_str() {
+                Some("ours") => Some(GPU_HIGH_PERFORMANCE.into()),
+                Some("players") => Some("GpuPreference=1;".into()),
+                _ => None,
+            }),
+            |j| { cleared.borrow_mut().push(j.to_path_buf()); Ok(()) });
+        assert_eq!(n, Ok(1));
+        assert_eq!(cleared.into_inner(), vec![PathBuf::from("ours")]);
+    }
 }
