@@ -1,6 +1,9 @@
 //! The Home screen and sidebar, laid out from the 1672x941 reference design.
 //! Every position is written in the design's own units and scaled to the window.
 use super::*;
+use swift_core::{glass, progress, uimode};
+use crate::glass_gl;
+use std::sync::Arc;
 use eframe::egui::{pos2, vec2, Align2, FontFamily, FontId, Rect, Sense, Stroke, StrokeKind};
 
 pub const DESIGN: egui::Vec2 = egui::vec2(1672.0, 941.0);
@@ -224,14 +227,35 @@ const HOVER: f32 = 0.15;
 const SLIDE: f32 = 0.22;
 
 const PAUSED: &str = "animations-paused";
+const LOOK: &str = "ui-look";
 
 fn paused(ctx: &egui::Context) -> bool {
     ctx.data(|d| d.get_temp(egui::Id::unique(PAUSED))).unwrap_or(false)
 }
 
+pub(super) fn look(ctx: &egui::Context) -> uimode::Look {
+    ctx.data(|d| d.get_temp(egui::Id::unique(LOOK))).unwrap_or_default()
+}
+
+/// egui's own animations (menus, scroll areas) follow the look: short in Lite, default in Smooth.
+fn animation_time(look: uimode::Look) -> f32 {
+    look.seconds(egui::Style::default().animation_time)
+}
+
 /// Animation length in seconds: zero while paused, so egui jumps to the target and stays idle.
 fn secs(ctx: &egui::Context, normal: f32) -> f32 {
-    if paused(ctx) { 0.0 } else { normal }
+    if paused(ctx) { 0.0 } else { look(ctx).seconds(normal) }
+}
+
+/// Chooses Smooth or Lite. Only touches the style when the choice changes.
+pub(super) fn set_look(ctx: &egui::Context, new: uimode::Look) {
+    if look(ctx) == new {
+        return;
+    }
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique(LOOK), new));
+    if !paused(ctx) {
+        ctx.global_style_mut(|s| s.animation_time = animation_time(new));
+    }
 }
 
 /// Turns interface motion off or back on. Only touches the style when the state changes.
@@ -239,19 +263,90 @@ pub(super) fn set_paused(ctx: &egui::Context, pause: bool) {
     if paused(ctx) == pause {
         return;
     }
-    let saved = egui::Id::unique("animation-time-before-pause");
-    if pause {
-        let normal = ctx.global_style().animation_time;
-        ctx.data_mut(|d| d.insert_temp(saved, normal));
-    }
-    let time = if pause { 0.0 } else {
-        ctx.data(|d| d.get_temp(saved)).unwrap_or_else(|| egui::Style::default().animation_time)
-    };
+    let time = if pause { 0.0 } else { animation_time(look(ctx)) };
     ctx.global_style_mut(|s| {
         s.animation_time = time;
         s.visuals.text_cursor.blink = !pause;
     });
     ctx.data_mut(|d| d.insert_temp(egui::Id::unique(PAUSED), pause));
+}
+
+const GAME_RUNNING: &str = "glass-game-running";
+
+/// Tells the glass windows whether Minecraft is running (they drop the blur then).
+pub(super) fn set_game_running(ctx: &egui::Context, running: bool) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique(GAME_RUNNING), running));
+}
+
+fn glass_shared(ctx: &egui::Context) -> Arc<glass_gl::Shared> {
+    ctx.data_mut(|d| d.get_temp_mut_or_insert_with(egui::Id::unique("glass-shared"), || Arc::new(glass_gl::Shared::default())).clone())
+}
+
+fn glass_off_by_env() -> bool {
+    static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *OFF.get_or_init(|| glass::disabled_by_env(std::env::var("SWIFT_GLASS").ok().as_deref()))
+}
+
+/// Call every frame a glass window is NOT shown, so its fade-in starts from zero next time.
+pub(super) fn glass_closed(ctx: &egui::Context, name: &str) {
+    ctx.animate_bool_with_time(egui::Id::unique(("glass-fade", name)), false, 0.0);
+}
+
+const GLASS_TINT: Color32 = Color32::from_rgba_premultiplied(34, 26, 66, 170);
+
+/// Shows `window` as frosted glass over whatever is behind it: a blurred, tinted copy of the
+/// screen when that is possible, otherwise a dimmed screen and a solid tinted panel.
+pub(super) fn glass_window<R>(
+    ctx: &egui::Context,
+    name: &str,
+    window: egui::Window<'_>,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> Option<egui::InnerResponse<Option<R>>> {
+    let shared = glass_shared(ctx);
+    let mode = glass::choose(glass::Conditions {
+        look: look(ctx),
+        minimized: ctx.input(|i| i.viewport().minimized.unwrap_or(false)),
+        game_running: ctx.data(|d| d.get_temp(egui::Id::unique(GAME_RUNNING))).unwrap_or(false),
+        disabled_by_env: glass_off_by_env(),
+        gl_failed: shared.failed(),
+    });
+    let fade = ctx.animate_bool_with_time(egui::Id::unique(("glass-fade", name)), true, secs(ctx, glass::FADE_SECONDS));
+    let style = ctx.global_style();
+    let radius = style.visuals.window_corner_radius.nw as f32;
+    let screen = ctx.content_rect();
+
+    let mut frame = egui::Frame::window(&style).stroke(Stroke::NONE);
+    frame = match mode {
+        glass::Glass::Blur => frame.fill(Color32::TRANSPARENT),
+        glass::Glass::Scrim => {
+            let dim = Color32::from_rgba_unmultiplied(8, 6, 18, (120.0 * fade) as u8);
+            ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::unique("glass-scrim"))).rect_filled(screen, 0.0, dim);
+            frame.fill(Color32::from_rgba_unmultiplied(30, 26, 54, 240))
+        }
+    };
+
+    let shown = window.frame(frame).show(ctx, add_contents);
+    if let Some(shown) = &shown {
+        let painter = ctx.layer_painter(shown.response.layer_id);
+        let rect = shown.response.rect.intersect(screen);
+        if mode == glass::Glass::Blur && rect.is_positive() {
+            // The window's frame (shadow and a transparent fill) is the first shape of its layer,
+            // drawn before the title bar and contents. The glass goes right after it, so text stays on top.
+            let glass = glass_gl::shape(&shared, rect, GLASS_TINT, radius, fade);
+            ctx.graphics_mut(|g| {
+                if let Some(list) = g.get_mut(shown.response.layer_id) {
+                    if !list.is_empty() {
+                        list.mutate_shape(egui::layers::ShapeIdx(0), |clipped| {
+                            let frame = std::mem::replace(&mut clipped.shape, egui::Shape::Noop);
+                            clipped.shape = egui::Shape::Vec(vec![frame, glass]);
+                        });
+                    }
+                }
+            });
+        }
+        painter.rect_stroke(shown.response.rect, radius, Stroke::new(1.0, Color32::from_white_alpha((56.0 * fade) as u8)), StrokeKind::Inside);
+    }
+    shown
 }
 
 /// 0 → 1 (easing out) each time `key` changes, so new content can fade in.
@@ -268,7 +363,8 @@ pub(super) fn appear(ctx: &egui::Context, name: &str, key: impl std::hash::Hash 
     if paused(ctx) {
         return 1.0;
     }
-    let t = ((now - start) as f32 / SLIDE).clamp(0.0, 1.0);
+    let length = secs(ctx, SLIDE);
+    let t = if length > 0.0 { ((now - start) as f32 / length).clamp(0.0, 1.0) } else { 1.0 };
     if t < 1.0 {
         ctx.request_repaint();
     }
@@ -387,8 +483,19 @@ impl App {
         sky.add_triangle(0, 1, 2);
         sky.add_triangle(0, 2, 3);
         c.p.add(sky);
+        let lite = look(ui.ctx()) == uimode::Look::Lite;
+        if self.art_lite != lite {
+            self.art = None;
+            self.art_lite = lite;
+        }
         let art = self.art.get_or_insert_with(|| {
-            let image = image::load_from_memory(include_bytes!("../assets/hero.png")).expect("bundled artwork").to_rgba8();
+            let mut image = image::load_from_memory(include_bytes!("../assets/hero.png")).expect("bundled artwork").to_rgba8();
+            let scale = look(ui.ctx()).hero_scale();
+            if scale < 1.0 {
+                // Smaller texture: less memory and less to sample each frame. Drawn at the same size.
+                let (w, h) = ((image.width() as f32 * scale) as u32, (image.height() as f32 * scale) as u32);
+                image = image::imageops::resize(&image, w.max(1), h.max(1), image::imageops::FilterType::Triangle);
+            }
             let size = [image.width() as usize, image.height() as usize];
             ui.ctx().load_texture("hero", egui::ColorImage::from_rgba_unmultiplied(size, image.as_raw()), egui::TextureOptions::LINEAR)
         });
@@ -439,7 +546,7 @@ impl App {
         let ready = matches!(self.versions, Versions::Ready(_)) && !self.selected.is_empty();
         let (label, icon) = match self.busy {
             Some(Task::Launch) => ("STARTING...".to_string(), None),
-            Some(Task::Install) => (format!("INSTALLING {}%", (self.progress * 100.0) as u32), None),
+            Some(Task::Install) => (format!("INSTALLING {}%", (self.bar.shown() * 100.0).round() as u32), None),
             Some(Task::Remove) => ("REMOVING...".to_string(), None),
             Some(Task::Benchmark) => ("BENCHMARKING...".to_string(), None),
             None if running => ("STOP".to_string(), Some(Icon::Stop)),
@@ -450,7 +557,7 @@ impl App {
         let color = if running { rgb(214, 70, 100) } else if enabled { PURPLE } else { rgb(70, 56, 128) };
         let play = c.rect(265.0, 226.0, 426.0, 75.0);
         let glow = ui.ctx().animate_bool_with_time(egui::Id::unique("play-glow"), enabled && ui.rect_contains_pointer(play), secs(ui.ctx(), SLIDE));
-        for ring in 1..=3 {
+        for ring in 1..=look(ui.ctx()).glow_rings() {
             let spread = ring as f32 * 4.0 * glow;
             c.fill(play.expand(spread * c.k), 16.0 + spread, color.gamma_multiply(0.14 * glow));
         }
@@ -486,8 +593,7 @@ impl App {
             self.notice.as_ref().map(|n| (n.text.clone(), if n.good { GREEN } else { WARN }))
         });
         if self.busy == Some(Task::Install) {
-            c.fill(c.rect(265.0, 386.0, 426.0, 6.0), 3.0, CHIP);
-            c.fill(c.rect(265.0, 386.0, 426.0 * ui.ctx().animate_value_with_time(egui::Id::unique("home-progress"), self.progress.clamp(0.0, 1.0), secs(ui.ctx(), SLIDE)), 6.0), 3.0, LILAC);
+            self.install_bar(ui, c);
         } else if let Some((text, color)) = message {
             c.para(265.0, 384.0, &text, 15.0, Weight::Regular, color, 640.0, 1);
         }
@@ -839,9 +945,11 @@ impl App {
 
     pub(super) fn design_stop_dialog(&mut self, ctx: &egui::Context) {
         if !self.confirm_stop {
+            glass_closed(ctx, "stop");
             return;
         }
-        egui::Window::new("Stop Minecraft?").collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {
+        let window = egui::Window::new("Stop Minecraft?").collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0));
+        glass_window(ctx, "stop", window, |ui| {
             ui.set_max_width(360.0);
             ui.label(RichText::new("Force-stopping can interrupt saving and may lose unsaved world progress. Close Minecraft normally if possible.").color(WARN));
             ui.horizontal(|ui| {
@@ -906,7 +1014,42 @@ impl App {
             self.start_install();
         }
         if self.busy.is_some() {
-            ui.add(egui::ProgressBar::new(self.progress).fill(ACCENT).show_percentage());
+            ui.add(egui::ProgressBar::new(self.bar.shown()).fill(ACCENT).show_percentage());
+        }
+    }
+
+    /// The Home install bar: an eased fill, a moving highlight while the installer reports nothing,
+    /// and the current step underneath.
+    fn install_bar(&mut self, ui: &egui::Ui, c: &Canvas) {
+        const X: f32 = 265.0;
+        const Y: f32 = 380.0;
+        const W: f32 = 426.0;
+        let ctx = ui.ctx();
+        let now = ctx.input(|i| i.time);
+        let instant = paused(ctx);
+        let moving = self.bar.step(now, instant);
+        let width = W * self.bar.shown();
+        c.fill(c.rect(X, Y, W, 6.0), 3.0, CHIP);
+        if width > 0.5 {
+            c.fill(c.rect(X, Y, width, 6.0), 3.0, LILAC);
+        }
+        let waiting = self.bar.stalled() && !instant;
+        if waiting {
+            // A soft highlight sweeps across the unfilled part of the bar and the fill alike.
+            let glow = 90.0;
+            let x = X + (W - glow) * progress::sweep(ui.input(|i| i.time));
+            let r = Rect::from_min_max(c.pt(x, Y), c.pt(x + glow, Y + 6.0));
+            c.fill(r, 3.0, Color32::from_white_alpha(46));
+        }
+        // 60 fps only while something is actually moving; otherwise just often enough to notice a stall.
+        if moving || waiting {
+            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        } else {
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        }
+        let step = self.log.iter().rev().find(|l| !l.trim().is_empty()).map(|l| l.trim().trim_start_matches(['+', '=', ' ']).to_string());
+        if let Some(step) = step {
+            c.para(X, 392.0, &step, 12.0, Weight::Regular, MUTED, W, 1);
         }
     }
 
@@ -947,6 +1090,44 @@ mod tests {
     fn paused_interface_stops_asking_for_frames() {
         assert!(animating(false));
         assert!(!animating(true));
+    }
+
+    /// Frames over `seconds` of a screen that never changes: it may animate in at first, then must go quiet.
+    fn quiet_after(look: uimode::Look, seconds: f64) -> bool {
+        let ctx = egui::Context::default();
+        set_look(&ctx, look);
+        let mut wants_more = true;
+        let frames = (seconds * 60.0) as usize;
+        for frame in 0..frames {
+            let input = egui::RawInput { time: Some(10.0 + frame as f64 / 60.0), ..Default::default() };
+            let mut output = ctx.run_ui(input, |ui| {
+                appear(ui.ctx(), "page", 1u8);
+                ui.ctx().animate_bool_with_time(egui::Id::unique("hover"), false, secs(ui.ctx(), HOVER));
+            });
+            output.textures_delta.clear();
+            wants_more = ctx.has_requested_repaint();
+        }
+        !wants_more
+    }
+
+    #[test]
+    fn idle_is_idle_in_every_look() {
+        for look in [uimode::Look::Smooth, uimode::Look::Lite] {
+            assert!(quiet_after(look, 1.0), "{:?} keeps asking for frames", look);
+        }
+        // Lite finishes its page fade well before Smooth does.
+        assert!(quiet_after(uimode::Look::Lite, 0.25));
+        assert!(!quiet_after(uimode::Look::Smooth, 0.1));
+    }
+
+    #[test]
+    fn lite_changes_the_animation_time_and_switching_back_restores_it() {
+        let ctx = egui::Context::default();
+        let normal = ctx.global_style().animation_time;
+        set_look(&ctx, uimode::Look::Lite);
+        assert!(ctx.global_style().animation_time <= uimode::LITE_MAX_SECONDS);
+        set_look(&ctx, uimode::Look::Smooth);
+        assert_eq!(ctx.global_style().animation_time, normal);
     }
 
     #[test]

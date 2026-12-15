@@ -3,6 +3,7 @@
 
 use crate::game_watch::AfterLaunch;
 use crate::performance::JvmProfile;
+use crate::uimode::UiMode;
 use crate::Res;
 use serde_json::{json, Value};
 use std::env;
@@ -40,11 +41,13 @@ pub struct Settings {
     pub use_benchmarked: bool,
     /// Where the player keeps PresentMon; None looks in the launcher data folder.
     pub presentmon_path: Option<String>,
+    /// How much motion and decoration the window uses.
+    pub ui_mode: UiMode,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { check_on_startup: true, ui_scale: 1.0, player_name: "Player".into(), ram_gb: None, tier_tuning: true, active_pack: None, jvm_profile: JvmProfile::default(), culling_extras: true, first_launch_video: true, high_priority: false, gpu_preference: true, pause_while_playing: true, after_launch: AfterLaunch::default(), use_benchmarked: false, presentmon_path: None }
+        Settings { check_on_startup: true, ui_scale: 1.0, player_name: "Player".into(), ram_gb: None, tier_tuning: true, active_pack: None, jvm_profile: JvmProfile::default(), culling_extras: true, first_launch_video: true, high_priority: false, gpu_preference: true, pause_while_playing: true, after_launch: AfterLaunch::default(), use_benchmarked: false, presentmon_path: None, ui_mode: UiMode::default() }
     }
 }
 
@@ -100,6 +103,7 @@ pub fn load_from(path: &Path) -> Settings {
         if let Some(b) = v["pause_while_playing"].as_bool() { s.pause_while_playing = b; }
         if let Some(a) = v["after_launch"].as_str().and_then(AfterLaunch::from_key) { s.after_launch = a; }
         if let Some(b) = v["use_benchmarked"].as_bool() { s.use_benchmarked = b; }
+        if let Some(m) = v["ui_mode"].as_str().and_then(UiMode::from_key) { s.ui_mode = m; }
         s.presentmon_path = v["presentmon_path"].as_str().filter(|p| !p.is_empty()).map(String::from);
     }
     s
@@ -110,7 +114,7 @@ pub fn save_to(path: &Path, s: &Settings) -> Res<()> {
         fs::create_dir_all(dir).map_err(|e| format!("Could not create {}: {}", dir.display(), e))?;
     }
     let tmp = PathBuf::from(format!("{}.tmp", path.display()));
-    let text = serde_json::to_string_pretty(&json!({ "check_on_startup": s.check_on_startup, "ui_scale": s.ui_scale, "player_name": s.player_name, "ram_gb": s.ram_gb, "tier_tuning": s.tier_tuning, "active_pack": s.active_pack, "jvm_profile": s.jvm_profile.key(), "culling_extras": s.culling_extras, "first_launch_video": s.first_launch_video, "high_priority": s.high_priority, "gpu_preference": s.gpu_preference, "pause_while_playing": s.pause_while_playing, "after_launch": s.after_launch.key(), "use_benchmarked": s.use_benchmarked, "presentmon_path": s.presentmon_path })).map_err(|e| e.to_string())?;
+    let text = serde_json::to_string_pretty(&json!({ "check_on_startup": s.check_on_startup, "ui_scale": s.ui_scale, "player_name": s.player_name, "ram_gb": s.ram_gb, "tier_tuning": s.tier_tuning, "active_pack": s.active_pack, "jvm_profile": s.jvm_profile.key(), "culling_extras": s.culling_extras, "first_launch_video": s.first_launch_video, "high_priority": s.high_priority, "gpu_preference": s.gpu_preference, "pause_while_playing": s.pause_while_playing, "after_launch": s.after_launch.key(), "use_benchmarked": s.use_benchmarked, "presentmon_path": s.presentmon_path, "ui_mode": s.ui_mode.key() })).map_err(|e| e.to_string())?;
     fs::write(&tmp, text).map_err(|e| format!("Could not save settings: {}", e))?;
     fs::rename(&tmp, path).map_err(|e| format!("Could not save settings: {}", e))
 }
@@ -139,7 +143,7 @@ mod tests {
     fn round_trip() {
         let d = temp("rt");
         let p = d.join("sub").join("settings.json");
-        save_to(&p, &Settings { check_on_startup: false, ui_scale: 0.9, player_name: "Alex".into(), ram_gb: Some(6), active_pack: Some("demo-1.21.1".into()), tier_tuning: true, jvm_profile: JvmProfile::TunedG1, culling_extras: false, first_launch_video: false, high_priority: true, gpu_preference: false, pause_while_playing: false, after_launch: AfterLaunch::Minimize, use_benchmarked: true, presentmon_path: Some("C:/tools/PresentMon.exe".into()) }).unwrap();
+        save_to(&p, &Settings { check_on_startup: false, ui_scale: 0.9, player_name: "Alex".into(), ram_gb: Some(6), active_pack: Some("demo-1.21.1".into()), tier_tuning: true, jvm_profile: JvmProfile::TunedG1, culling_extras: false, first_launch_video: false, high_priority: true, gpu_preference: false, pause_while_playing: false, after_launch: AfterLaunch::Minimize, use_benchmarked: true, presentmon_path: Some("C:/tools/PresentMon.exe".into()), ui_mode: UiMode::Lite }).unwrap();
         let l = load_from(&p);
         assert!(!l.check_on_startup && (l.ui_scale - 0.9).abs() < 1e-6);
         assert_eq!((l.player_name.as_str(), l.ram_gb), ("Alex", Some(6)));
@@ -149,6 +153,7 @@ mod tests {
         assert!(l.high_priority && !l.gpu_preference);
         assert!(!l.pause_while_playing && l.after_launch == AfterLaunch::Minimize);
         assert!(l.use_benchmarked);
+        assert_eq!(l.ui_mode, UiMode::Lite);
         assert_eq!(l.presentmon_path.as_deref(), Some("C:/tools/PresentMon.exe"));
         save_to(&p, &Settings::default()).unwrap();
         assert_eq!(load_from(&p), Settings::default());

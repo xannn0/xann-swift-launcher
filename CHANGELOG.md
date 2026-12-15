@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.11.0
+
+- The install progress bar is smoother: it eases toward the real progress, never moves backwards, shows a moving highlight while it is waiting, and shows the current step under the bar.
+- New "Interface performance" setting (Auto, Smooth, Lite). Lite is chosen automatically on entry-level hardware: shorter animations, no glow rings and a smaller hero image.
+- Windows that open over the main screen (Account, Stop Minecraft) now look like frosted glass: the screen behind them is blurred and tinted. Lite, a minimized launcher, a running game, `SWIFT_GLASS=off` or any graphics error use a dimmed screen and a solid tinted panel instead.
+
 ## 1.10.1
 
 - Fixed Microsoft browser sign-in not returning to the launcher: the local callback connection is now read in blocking mode (a Windows socket from a non-blocking listener is non-blocking too, so the redirect was dropped) and listens on 127.0.0.1.

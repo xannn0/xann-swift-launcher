@@ -18,6 +18,7 @@ use swift_core::update::{self, Release, Source, Staged};
 use swift_core::*;
 
 mod design;
+mod glass_gl;
 
 const ACCENT: Color32 = Color32::from_rgb(112, 78, 236);
 const WARN: Color32 = Color32::from_rgb(245, 190, 96);
@@ -139,6 +140,11 @@ struct App {
     bench_note: Option<(bool, String)>,
     presentmon_input: String,
     progress: f32,
+    /// Eased version of `progress` that the install bar actually draws.
+    bar: swift_core::progress::Smooth,
+    /// Whether the hero texture was built for Lite.
+    art_lite: bool,
+    frame_stats: Option<swift_core::uimode::FrameStats>,
     log: Vec<String>,
     last_error: Option<String>,
     fps_profile_note: Option<(bool, String)>,
@@ -245,6 +251,9 @@ impl App {
             bench_note: None,
             presentmon_input: settings.presentmon_path.clone().unwrap_or_default(),
             progress: 0.0,
+            bar: Default::default(),
+            art_lite: false,
+            frame_stats: std::env::var_os("SWIFT_UI_STATS").map(|_| Default::default()),
             log: Vec::new(),
             last_error: None,
             fps_profile_note: None,
@@ -522,6 +531,7 @@ impl App {
         self.mod_hits.clear();
         self.mod_game.clear();
         self.progress = 0.0;
+        self.bar.reset();
         self.last_error = None;
         self.confirm_remove = false;
     }
@@ -679,6 +689,7 @@ impl App {
     fn begin(&mut self, task: Task) {
         self.busy = Some(task);
         self.progress = 0.0;
+        self.bar.reset();
         self.log.clear();
         self.last_error = None;
         self.confirm_remove = false;
@@ -861,7 +872,10 @@ impl App {
                     });
                 }
                 Msg::Log(l) => self.log.push(l),
-                Msg::Progress(p) => self.progress = p,
+                Msg::Progress(p) => {
+                    self.bar.set_target(p);
+                    self.progress = self.bar.target();
+                }
                 Msg::Launched(result) => {
                     self.busy = None;
                     match result {
@@ -876,9 +890,17 @@ impl App {
                     self.extras = mods::list_extras(&game_dir(&self.mc_dir));
                     self.mod_game.clear(); // re-run the mod search for the new version
                     match result {
-                        Ok(()) => self.progress = if what == Task::Install { 1.0 } else { 0.0 },
+                        Ok(()) => {
+                            if what == Task::Install {
+                                self.bar.set_target(1.0);
+                            } else {
+                                self.bar.reset();
+                            }
+                            self.progress = self.bar.target();
+                        }
                         Err(e) => {
                             self.progress = 0.0;
+                            self.bar.reset();
                             self.log.push(format!("Error: {}", e));
                             self.last_error = Some(e);
                         }
@@ -1872,6 +1894,17 @@ impl App {
             let _ = settings::save(&self.settings);
         }
         let mut play_changed = false;
+        card(ui, Some("Interface performance"), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for mode in swift_core::uimode::UiMode::ALL {
+                    play_changed |= ui.radio_value(&mut self.settings.ui_mode, mode, mode.label()).changed();
+                }
+            });
+            let used = swift_core::uimode::resolve(self.settings.ui_mode, self.hardware.tier, performance::graphics_class(&self.hardware));
+            ui.label(RichText::new(format!(
+                "Auto uses Lite on entry-level computers. Lite keeps only short hover feedback, drops the button glow and uses a smaller background image. Using {} now.",
+                if used == swift_core::uimode::Look::Lite { "Lite" } else { "Smooth" })).color(MUTED).small());
+        });
         card(ui, Some("While Minecraft runs"), |ui| {
             play_changed |= ui.checkbox(&mut self.settings.pause_while_playing,
                 "Pause animations and background polling while Minecraft runs").changed();
@@ -2123,17 +2156,20 @@ impl App {
         }
     }
     fn profiles_window(&mut self, ctx: &egui::Context) {
-        if !self.profiles_open { return; }
+        if !self.profiles_open {
+            design::glass_closed(ctx, "account");
+            return;
+        }
         let mut open = self.profiles_open;
         let mut save_offline = false;
         let mut start_login = false;
         let mut sign_out = false;
-        egui::Window::new("Account")
+        let window = egui::Window::new("Account")
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
-            .default_width(360.0)
-            .show(ctx, |ui| {
+            .default_width(360.0);
+        design::glass_window(ctx, "account", window, |ui| {
                 ui.label(RichText::new("Choose how you sign in.").color(MUTED));
                 ui.add_space(8.0);
                 if let Some(account) = &self.microsoft_account {
@@ -2182,6 +2218,14 @@ impl eframe::App for App {
     /// Also runs while the window is minimized, which `ui` does not.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.drain();
+        design::set_look(ctx, swift_core::uimode::resolve(
+            self.settings.ui_mode, self.hardware.tier, performance::graphics_class(&self.hardware)));
+        if let Some(stats) = &mut self.frame_stats {
+            if let Some(summary) = stats.record(ctx.input(|i| i.time)) {
+                eprintln!("{}", summary);
+            }
+        }
+        design::set_game_running(ctx, self.game.is_some() || self.bench.is_some());
         design::set_paused(ctx, !game_watch::should_animate(self.settings.pause_while_playing, self.game.is_some() || self.bench.is_some()));
     }
 
