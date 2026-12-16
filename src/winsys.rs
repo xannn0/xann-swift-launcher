@@ -13,6 +13,24 @@ pub fn game_creation_flags(high_priority: bool) -> u32 {
     CREATE_NO_WINDOW | if high_priority { HIGH_PRIORITY_CLASS } else { 0 }
 }
 
+/// Hands the pages the launcher is not using right now back to the system, so Task Manager shows
+/// what the launcher actually needs instead of everything it has touched since it started. Pages
+/// come back on demand when they are used again. No-op outside Windows.
+pub fn trim_working_set() {
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetCurrentProcess() -> isize;
+            fn SetProcessWorkingSetSize(process: isize, minimum: usize, maximum: usize) -> i32;
+        }
+        // (SIZE_T)-1 for both limits asks Windows to trim the working set as far as it can.
+        unsafe {
+            SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+        }
+    }
+}
+
 #[cfg(windows)]
 mod registry {
     use super::Res;

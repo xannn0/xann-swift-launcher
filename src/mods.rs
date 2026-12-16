@@ -49,8 +49,8 @@ fn list_has(v: &Value, wanted: &str) -> bool {
 
 /// Picks the best build for `game` on Fabric: a stable release beats a beta, and within the same
 /// kind the most recently published wins. Alpha builds are never chosen.
-pub(crate) fn choose_best(versions: &[Value], game: &str) -> Option<Value> {
-    let mut ok: Vec<&Value> = versions.iter().filter(|v| list_has(&v["game_versions"], game) && list_has(&v["loaders"], "fabric")).collect();
+pub(crate) fn choose_best(versions: &[Value], game: &str, loader: &str) -> Option<Value> {
+    let mut ok: Vec<&Value> = versions.iter().filter(|v| list_has(&v["game_versions"], game) && list_has(&v["loaders"], loader)).collect();
     ok.sort_by(|a, b| b["date_published"].as_str().unwrap_or("").cmp(a["date_published"].as_str().unwrap_or("")));
     for kind in ["release", "beta"] {
         if let Some(v) = ok.iter().find(|v| v["version_type"].as_str() == Some(kind)) {
@@ -61,14 +61,15 @@ pub(crate) fn choose_best(versions: &[Value], game: &str) -> Option<Value> {
 }
 
 /// One page of results (20) for `query` (empty = most downloaded) and the total number of matches.
-pub fn search(net: &Net, cfg: &Config, query: &str, game: &str, offset: u32) -> Res<(Vec<ModHit>, u32)> {
+pub fn search(net: &Net, cfg: &Config, query: &str, game: &str, loader: &str, offset: u32) -> Res<(Vec<ModHit>, u32)> {
     if !valid_game_version(game) {
         return Err(format!("\"{}\" is not a valid Minecraft version.", game));
     }
     let query: String = query.chars().filter(|c| !c.is_control()).take(80).collect();
+    let loader = safe_loader(loader);
     let facets = format!(
-        "[[\"project_type:mod\"],[\"categories:fabric\"],[\"versions:{}\"],[\"client_side:required\",\"client_side:optional\"]]",
-        game
+        "[[\"project_type:mod\"],[\"categories:{}\"],[\"versions:{}\"],[\"client_side:required\",\"client_side:optional\"]]",
+        loader, game
     );
     let url = format!(
         "{}/v2/search?query={}&facets={}&index={}&limit=20&offset={}",
@@ -95,6 +96,20 @@ pub fn search(net: &Net, cfg: &Config, query: &str, game: &str, offset: u32) -> 
         })
         .collect();
     Ok((hits, body["total_hits"].as_u64().unwrap_or(0) as u32))
+}
+
+/// Only plain loader names (fabric, quilt, forge, neoforge) may reach a Modrinth query.
+pub fn safe_loader(loader: &str) -> &str {
+    match loader { "fabric" | "quilt" | "forge" | "neoforge" => loader, _ => "fabric" }
+}
+
+/// The .jar files in a profile's mods folder, sorted by name.
+pub fn list_jars(profile_dir: &Path) -> Vec<String> {
+    let mut v: Vec<String> = fs::read_dir(profile_dir.join("mods")).into_iter().flatten().flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| n.to_ascii_lowercase().ends_with(".jar")).collect();
+    v.sort_by_key(|n| n.to_ascii_lowercase());
+    v
 }
 
 pub fn list_extras(game_dir: &Path) -> Vec<Extra> {
@@ -150,12 +165,13 @@ fn delete_unused(game_dir: &Path, files: &[String], keep: &HashSet<String>, log:
 }
 
 /// Installs (or updates) one mod for `game`: best compatible build plus its required dependencies.
-pub fn install_extra(net: &Net, cfg: &Config, game_dir: &Path, game: &str, slug: &str, title: &str, log: &dyn Fn(&str)) -> Res<Extra> {
+pub fn install_extra(net: &Net, cfg: &Config, game_dir: &Path, game: &str, loader: &str, slug: &str, title: &str, log: &dyn Fn(&str)) -> Res<Extra> {
     if !valid_game_version(game) {
         return Err(format!("\"{}\" is not a valid Minecraft version.", game));
     }
-    let chosen = resolve_mods(net, cfg, game, &[slug.to_string()], log)?;
-    let main = chosen.first().ok_or_else(|| format!("{} has no stable build for Minecraft {} on Fabric.", title, game))?;
+    let loader = safe_loader(loader);
+    let chosen = resolve_mods(net, cfg, game, loader, &[slug.to_string()], log)?;
+    let main = chosen.first().ok_or_else(|| format!("{} has no stable build for Minecraft {} on {}.", title, game, loader))?;
     let mods_dir = game_dir.join("mods");
     fs::create_dir_all(&mods_dir).map_err(|e| e.to_string())?;
     let mut files = Vec::new();
@@ -201,7 +217,7 @@ pub fn remove_extra(game_dir: &Path, slug: &str, log: &dyn Fn(&str)) -> Res<()> 
 pub fn sync_extras(net: &Net, cfg: &Config, game_dir: &Path, game: &str, log: &dyn Fn(&str)) {
     for e in list_extras(game_dir) {
         log(&format!("Updating your mod {} for Minecraft {}...", e.title, game));
-        match install_extra(net, cfg, game_dir, game, &e.slug, &e.title, log) {
+        match install_extra(net, cfg, game_dir, game, "fabric", &e.slug, &e.title, log) {
             Ok(_) => {}
             Err(err) => {
                 log(&format!("  ! {} - {} Removing it.", e.title, err));
@@ -227,15 +243,15 @@ mod tests {
             ver("release", "2026-01-01", &["1.21.1"], &["fabric"]),
             ver("release", "2025-12-01", &["1.21.1"], &["fabric"]),
         ];
-        assert_eq!(choose_best(&list, "1.21.1").unwrap()["date_published"], "2026-01-01");
-        assert!(choose_best(&list[..1], "1.21.1").is_none());
-        assert_eq!(choose_best(&list[..2], "1.21.1").unwrap()["version_type"], "beta");
+        assert_eq!(choose_best(&list, "1.21.1", "fabric").unwrap()["date_published"], "2026-01-01");
+        assert!(choose_best(&list[..1], "1.21.1", "fabric").is_none());
+        assert_eq!(choose_best(&list[..2], "1.21.1", "fabric").unwrap()["version_type"], "beta");
     }
 
     #[test]
     fn newest_of_a_kind_wins_regardless_of_list_order() {
         let list = vec![ver("release", "2025-01-01", &["1.20.1"], &["fabric"]), ver("release", "2026-02-01", &["1.20.1"], &["fabric"])];
-        assert_eq!(choose_best(&list, "1.20.1").unwrap()["date_published"], "2026-02-01");
+        assert_eq!(choose_best(&list, "1.20.1", "fabric").unwrap()["date_published"], "2026-02-01");
     }
 
     #[test]
@@ -245,8 +261,8 @@ mod tests {
             ver("release", "2026-02-01", &["1.21.1"], &["forge"]),
             ver("release", "2026-03-01", &["1.21.1", "1.21"], &["fabric", "quilt"]),
         ];
-        assert_eq!(choose_best(&list, "1.21.1").unwrap()["date_published"], "2026-03-01");
-        assert!(choose_best(&list, "1.19").is_none());
+        assert_eq!(choose_best(&list, "1.21.1", "fabric").unwrap()["date_published"], "2026-03-01");
+        assert!(choose_best(&list, "1.19", "fabric").is_none());
     }
 
     #[test]

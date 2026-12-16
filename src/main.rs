@@ -165,6 +165,12 @@ struct App {
     mod_icons: HashMap<String, egui::TextureHandle>,
     mod_icon_loading: HashSet<String>,
     extras: Vec<Extra>,
+    /// Every .jar in the selected profile's mods folder.
+    mod_jars: Vec<String>,
+    /// When the working set was last trimmed (egui time), and which one-off trims have happened.
+    last_trim: f64,
+    trimmed_startup: bool,
+    trimmed_for_game: bool,
     download_tab: DownloadTab,
     resource_query: String,
     resource_hits: Vec<resource_packs::ResourcePack>,
@@ -272,6 +278,10 @@ impl App {
             mod_icons: HashMap::new(),
             mod_icon_loading: HashSet::new(),
             extras: Vec::new(),
+            mod_jars: Vec::new(),
+            last_trim: -1000.0,
+            trimmed_startup: false,
+            trimmed_for_game: false,
             download_tab: DownloadTab::Mods,
             resource_query: String::new(),
             resource_hits: Vec::new(),
@@ -302,7 +312,7 @@ impl App {
             rx,
             ctx: cc.egui_ctx.clone(),
         };
-        app.extras = mods::list_extras(&game_dir(&app.mc_dir));
+        app.refresh_mods();
         app.modpack_installed = modpacks::list_installed(&app.mc_dir);
         app.resource_installed = resource_packs::list_installed(&app.profile_dir());
         app.load_versions();
@@ -332,7 +342,50 @@ impl App {
 
     /// The Minecraft version mods are matched against: what Swift has installed, else the chosen one.
     fn target_game(&self) -> String {
+        if let Some(p) = self.active_pack() { return p.minecraft_version; }
         self.status.as_ref().map(|s| s.game_version.clone()).unwrap_or_else(|| self.selected.clone())
+    }
+
+    /// Re-reads the installed mods of the selected profile (its own manifest and mods folder).
+    /// Keeps the launcher's memory small: once after start-up, a few seconds after Minecraft starts
+    /// (the game needs the RAM more), and every 30 s while the window is in the background.
+    fn trim_memory(&mut self, ctx: &egui::Context) {
+        let now = ctx.input(|i| i.time);
+        let hidden = ctx.input(|i| !i.focused || i.viewport().minimized.unwrap_or(false));
+        let playing = self.game.is_some() || self.bench.is_some();
+        if !playing { self.trimmed_for_game = false; }
+        let due = (!self.trimmed_startup && now > 6.0)
+            || (playing && !self.trimmed_for_game && now - self.last_trim > 4.0)
+            || (hidden && now - self.last_trim > 30.0);
+        if due {
+            swift_core::winsys::trim_working_set();
+            self.last_trim = now;
+            self.trimmed_startup = true;
+            if playing { self.trimmed_for_game = true; }
+        } else if !self.trimmed_startup || (playing && !self.trimmed_for_game) {
+            ctx.request_repaint_after(std::time::Duration::from_secs(2));
+        } else if hidden {
+            ctx.request_repaint_after(std::time::Duration::from_secs(30));
+        }
+    }
+
+    /// Appends to the install log, keeping only the most recent lines.
+    fn push_log(&mut self, line: String) {
+        self.log.push(line);
+        if self.log.len() > 400 {
+            self.log.drain(..100);
+        }
+    }
+
+    fn refresh_mods(&mut self) {
+        let dir = self.profile_dir();
+        self.extras = mods::list_extras(&dir);
+        self.mod_jars = mods::list_jars(&dir);
+    }
+
+    /// The mod loader of the selected profile: a modpack brings its own, Swift is always Fabric.
+    fn profile_loader(&self) -> String {
+        self.active_pack().map(|p| p.loader).unwrap_or_else(|| "fabric".to_string())
     }
 
     fn ensure_mod_icons(&mut self) {
@@ -372,9 +425,10 @@ impl App {
         self.mod_error = None;
         let offset = if reset { 0 } else { self.mod_hits.len() as u32 };
         let query = self.mod_query.clone();
+        let loader = self.profile_loader();
         let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
         thread::spawn(move || {
-            let result = mods::search(&Net::new(), &Config::from_env(), &query, &game, offset);
+            let result = mods::search(&Net::new(), &Config::from_env(), &query, &game, &loader, offset);
             let _ = tx.send(Msg::ModHits { reset, game, result });
             ctx.request_repaint();
         });
@@ -396,7 +450,8 @@ impl App {
         self.mod_busy = Some(hit_slug.clone());
         self.mod_activity = Some(format!("Preparing {} for Minecraft {}...", title, game));
         self.mod_error = None;
-        let dir = game_dir(&self.mc_dir);
+        let dir = self.profile_dir();
+        let loader = self.profile_loader();
         let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
         thread::spawn(move || {
             let (log_tx, log_ctx) = (tx.clone(), ctx.clone());
@@ -404,7 +459,7 @@ impl App {
                 let _ = log_tx.send(Msg::ModActivity(message.to_string()));
                 log_ctx.request_repaint();
             };
-            let result = mods::install_extra(&Net::new(), &Config::from_env(), &dir, &game, &hit_slug, &title, &log).map(Some);
+            let result = mods::install_extra(&Net::new(), &Config::from_env(), &dir, &game, &loader, &hit_slug, &title, &log).map(Some);
             let _ = tx.send(Msg::ModDone { result });
             ctx.request_repaint();
         });
@@ -415,7 +470,7 @@ impl App {
             return;
         }
         self.mod_busy = Some(slug.clone());
-        let dir = game_dir(&self.mc_dir);
+        let dir = self.profile_dir();
         let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
         thread::spawn(move || {
             let result = mods::remove_extra(&dir, &slug, &|_| {}).map(|_| None);
@@ -506,7 +561,7 @@ impl App {
     fn select_pack(&mut self, key: Option<String>) {
         self.settings.active_pack = key;
         if let Err(e) = settings::save(&self.settings) {
-            self.log.push(format!("Could not save your settings: {}", e));
+            self.push_log(format!("Could not save your settings: {}", e));
         }
         self.reload_profile();
     }
@@ -524,7 +579,7 @@ impl App {
         if let Some(s) = &self.status {
             self.selected = s.game_version.clone();
         }
-        self.extras = mods::list_extras(&game_dir(&self.mc_dir));
+        self.refresh_mods();
         self.resource_installed = resource_packs::list_installed(&self.profile_dir());
         self.resource_hits.clear();
         self.resource_game.clear();
@@ -588,7 +643,7 @@ impl App {
         // An untouched slider keeps following the recommendation.
         self.settings.ram_gb = (self.ram != self.recommended_ram).then_some(self.ram);
         if let Err(e) = settings::save(&self.settings) {
-            self.log.push(format!("Could not save your settings: {}", e));
+            self.push_log(format!("Could not save your settings: {}", e));
         }
     }
 
@@ -596,7 +651,7 @@ impl App {
         self.confirm_stop = false;
         if let Some(game) = self.game.take() {
             match game.stop() {
-                Ok(()) => self.log.push("Minecraft stopped.".into()),
+                Ok(()) => self.push_log("Minecraft stopped.".into()),
                 Err(e) => { self.last_error = Some(e); self.game = Some(game); }
             }
         }
@@ -794,7 +849,7 @@ impl App {
                     if let Err(e) = result {
                         self.mod_error = Some(e);
                     }
-                    self.extras = mods::list_extras(&game_dir(&self.mc_dir));
+                    self.refresh_mods();
                 }
                 Msg::ModActivity(message) => self.mod_activity = Some(message),
                 Msg::ResourceHits { reset, game, result } => {
@@ -852,6 +907,9 @@ impl App {
                                 color,
                                 egui::TextureOptions::LINEAR,
                             );
+                            if self.mod_icons.len() >= 96 {
+                                self.mod_icons.clear(); // icons are small and reload on demand
+                            }
                             self.mod_icons.insert(slug, texture);
                         }
                     }
@@ -871,7 +929,7 @@ impl App {
                         Err(e) => (false, e),
                     });
                 }
-                Msg::Log(l) => self.log.push(l),
+                Msg::Log(l) => self.push_log(l),
                 Msg::Progress(p) => {
                     self.bar.set_target(p);
                     self.progress = self.bar.target();
@@ -880,14 +938,14 @@ impl App {
                     self.busy = None;
                     match result {
                         Ok(child) => { self.last_error = None; self.game_started(child); }
-                        Err(e) => { self.last_error = Some(e.clone()); self.log.push(format!("Error: {}", e)); }
+                        Err(e) => { self.last_error = Some(e.clone()); self.push_log(format!("Error: {}", e)); }
                     }
                 }
                 Msg::Finished { what, result } => {
                     self.busy = None;
                     self.status = installed_status(&self.mc_dir);
                     self.resource_installed = resource_packs::list_installed(&self.profile_dir());
-                    self.extras = mods::list_extras(&game_dir(&self.mc_dir));
+                    self.refresh_mods();
                     self.mod_game.clear(); // re-run the mod search for the new version
                     match result {
                         Ok(()) => {
@@ -901,7 +959,7 @@ impl App {
                         Err(e) => {
                             self.progress = 0.0;
                             self.bar.reset();
-                            self.log.push(format!("Error: {}", e));
+                            self.push_log(format!("Error: {}", e));
                             self.last_error = Some(e);
                         }
                     }
@@ -969,6 +1027,13 @@ fn setup_style(ctx: &egui::Context) {
     v.widgets.inactive.corner_radius = 12.into();
     v.widgets.hovered.corner_radius = 12.into();
     v.widgets.active.corner_radius = 12.into();
+    // Buttons and title bars use the *weak* fill: egui's default is a flat grey that clashed with the purple theme.
+    v.widgets.noninteractive.weak_bg_fill = Color32::from_rgb(26, 20, 46);
+    v.widgets.inactive.weak_bg_fill = Color32::from_rgb(42, 33, 74);
+    v.widgets.hovered.weak_bg_fill = Color32::from_rgb(62, 47, 106);
+    v.widgets.active.weak_bg_fill = ACCENT;
+    v.widgets.open.weak_bg_fill = Color32::from_rgb(42, 33, 74);
+    v.widgets.open.bg_fill = Color32::from_rgb(42, 33, 74);
     v.window_corner_radius = 16.into();
     ctx.set_visuals(v);
     ctx.global_style_mut(|s| {
@@ -977,8 +1042,8 @@ fn setup_style(ctx: &egui::Context) {
         for (style, font) in [
             (TextStyle::Small, FontId::proportional(15.0)),
             (TextStyle::Body, FontId::proportional(16.5)),
-            (TextStyle::Button, FontId::proportional(16.5)),
-            (TextStyle::Heading, FontId::proportional(22.0)),
+            (TextStyle::Button, FontId::new(16.5, egui::FontFamily::Name("semibold".into()))),
+            (TextStyle::Heading, FontId::new(24.0, egui::FontFamily::Name("bold".into()))),
             (TextStyle::Monospace, FontId::monospace(13.5)),
         ] {
             s.text_styles.insert(style, font);
@@ -990,6 +1055,42 @@ fn setup_style(ctx: &egui::Context) {
     });
 }
 
+/// A compact progress bar: a thin rounded track (never wider than 380 points) and the percentage
+/// next to it, instead of egui's full-width 18-point bar with text inside.
+fn slim_bar(ui: &mut egui::Ui, fraction: f32) {
+    let fraction = if fraction.is_finite() { fraction.clamp(0.0, 1.0) } else { 0.0 };
+    let width = ui.available_width().min(380.0);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 20.0), egui::Sense::hover());
+    let track = egui::Rect::from_min_max(
+        egui::pos2(rect.left(), rect.center().y - 3.0),
+        egui::pos2(rect.right() - 46.0, rect.center().y + 3.0),
+    );
+    let p = ui.painter();
+    p.rect_filled(track, 3.0, Color32::from_rgb(46, 40, 72));
+    if fraction > 0.0 {
+        let fill = egui::Rect::from_min_size(track.min, egui::vec2((track.width() * fraction).max(6.0), track.height()));
+        p.rect_filled(fill, 3.0, ACCENT);
+    }
+    p.text(
+        egui::pos2(rect.right(), rect.center().y),
+        egui::Align2::RIGHT_CENTER,
+        format!("{}%", (fraction * 100.0).round() as u32),
+        egui::FontId::new(13.5, egui::FontFamily::Name("semibold".into())),
+        MUTED,
+    );
+}
+
+/// Real Inter weights. `RichText::strong()` only brightens colour with a custom font, so headings
+/// and labels that used it looked plain.
+trait Weighted {
+    fn semi(self) -> Self;
+    fn heavy(self) -> Self;
+}
+impl Weighted for RichText {
+    fn semi(self) -> Self { self.family(egui::FontFamily::Name("semibold".into())) }
+    fn heavy(self) -> Self { self.family(egui::FontFamily::Name("bold".into())) }
+}
+
 fn card<R>(ui: &mut egui::Ui, title: Option<&str>, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     egui::Frame::new()
         .fill(SURFACE)
@@ -999,7 +1100,8 @@ fn card<R>(ui: &mut egui::Ui, title: Option<&str>, add: impl FnOnce(&mut egui::U
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             if let Some(t) = title {
-                ui.label(RichText::new(t.to_uppercase()).size(14.5).color(MUTED));
+                ui.label(RichText::new(t.to_uppercase()).size(13.5).semi().color(Color32::from_rgb(176, 153, 250)));
+                ui.add_space(2.0);
             }
             add(ui)
         })
@@ -1026,7 +1128,7 @@ fn tab(ui: &mut egui::Ui, text: &str, selected: bool, badge: bool) -> bool {
 }
 
 fn primary_button(text: &str) -> egui::Button<'static> {
-    egui::Button::new(RichText::new(text.to_string()).size(16.5).strong().color(TEXT)).fill(ACCENT).corner_radius(8)
+    egui::Button::new(RichText::new(text.to_string()).size(16.5).semi().color(TEXT)).fill(ACCENT).corner_radius(8)
 }
 
 fn open_path(path: &PathBuf) {
@@ -1128,7 +1230,7 @@ impl App {
                     dot(ui, ACCENT, true);
                     ui.vertical(|ui| {
                         ui.label(RichText::new(format!("New Swift Launcher update — v{}", version))
-                            .strong()
+                            .semi()
                             .color(ACCENT));
                         ui.label(RichText::new("A new version is ready to download.")
                             .size(13.5)
@@ -1166,7 +1268,7 @@ impl App {
                 });
                 if let Upd::Downloading { done, total } = &self.upd {
                     let fraction = if *total > 0 { *done as f32 / *total as f32 } else { 0.0 };
-                    ui.add(egui::ProgressBar::new(fraction).fill(ACCENT).show_percentage());
+                    slim_bar(ui, fraction);
                 }
                 if let Some(error) = &self.upd_error {
                     ui.label(RichText::new(error).small().color(BAD));
@@ -1188,7 +1290,7 @@ impl App {
             if let Some(account) = &self.microsoft_account {
                 ui.horizontal(|ui| {
                     dot(ui, ACCENT, true);
-                    ui.label(RichText::new(&account.username).strong().color(TEXT));
+                    ui.label(RichText::new(&account.username).semi().color(TEXT));
                     ui.label(RichText::new("Minecraft Java verified").small().color(ACCENT));
                 });
                 if ui.small_button("Sign out").clicked() { sign_out = true; }
@@ -1323,8 +1425,8 @@ impl App {
 
     fn mods_page(&mut self, ui: &mut egui::Ui) {
         ui.add_space(4.0);
-        ui.label(RichText::new("DOWNLOAD CENTER").size(14.0).strong().color(Color32::from_rgb(188, 168, 255)));
-        ui.label(RichText::new("Your Minecraft library").size(30.0).strong().color(TEXT));
+        ui.label(RichText::new("DOWNLOAD CENTER").size(14.0).semi().color(Color32::from_rgb(188, 168, 255)));
+        ui.label(RichText::new("Your Minecraft library").size(30.0).heavy().color(TEXT));
         ui.label(RichText::new("Discover mods, resource packs, and complete modpacks for your selected game version.").color(MUTED).small());
         ui.add_space(10.0);
         ui.horizontal_wrapped(|ui| {
@@ -1379,7 +1481,7 @@ impl App {
                 ui.label(RichText::new(self.mod_activity.as_deref().unwrap_or("Downloading mod and required dependencies...")).color(ACCENT).small());
             });
             if let Some(fraction) = activity_fraction(self.mod_activity.as_deref().unwrap_or("")) {
-                ui.add(egui::ProgressBar::new(fraction).fill(ACCENT).show_percentage());
+                slim_bar(ui, fraction);
             }
         }
         if !self.extras.is_empty() {
@@ -1412,7 +1514,7 @@ impl App {
                     project_icon(ui, icon, &h.title, 52.0);
                     ui.vertical(|ui| {
                         ui.set_max_width((ui.available_width() - 110.0).max(100.0));
-                        ui.label(RichText::new(&h.title).size(19.0).strong().color(TEXT));
+                        ui.label(RichText::new(&h.title).size(19.0).semi().color(TEXT));
                         ui.label(RichText::new(format!("by {}  -  {} downloads", h.author, human_count(h.downloads))).color(MUTED).size(15.0));
                         let d: String = h.description.chars().take(150).collect();
                         ui.label(RichText::new(d).color(Color32::from_rgb(224, 227, 238)).size(16.5));
@@ -1425,7 +1527,7 @@ impl App {
                             ui.label(RichText::new("In Swift").color(Color32::from_rgb(188, 168, 255)).size(15.0));
                         } else if mine.is_some() {
                             ui.label(RichText::new("Installed").color(Color32::from_rgb(188, 168, 255)).size(15.0));
-                        } else if ui.add_enabled(busy.is_none(), egui::Button::new(RichText::new("Install").strong().color(TEXT)).fill(ACCENT)).clicked() {
+                        } else if ui.add_enabled(busy.is_none(), egui::Button::new(RichText::new("Install").semi().color(TEXT)).fill(ACCENT)).clicked() {
                             install = Some((h.slug.clone(), h.title.clone()));
                         }
                     });
@@ -1452,7 +1554,7 @@ impl App {
 
     fn category_coming_soon(&self, ui: &mut egui::Ui, title: &str, message: &str) {
         ui.add_space(8.0);
-        ui.label(RichText::new(title).size(24.0).strong().color(TEXT));
+        ui.label(RichText::new(title).size(24.0).heavy().color(TEXT));
         card(ui, Some("Coming soon"), |ui| {
             ui.label(RichText::new(message).color(MUTED));
         });
@@ -1532,7 +1634,7 @@ impl App {
         wanted.extend(self.modpack_installed.iter().map(|p| (p.slug.clone(), String::new())));
         self.load_icons(wanted);
         let game = self.target_game();
-        ui.label(RichText::new("Modpacks").size(22.0).color(TEXT));
+        ui.label(RichText::new("Modpacks").size(24.0).heavy().color(TEXT));
         ui.label(RichText::new("Browse Modrinth modpacks. Each installation gets its own isolated instance.").color(MUTED).small());
         if game.is_empty() {
             ui.label(RichText::new("Waiting for the Minecraft version list...").color(MUTED));
@@ -1588,7 +1690,7 @@ impl App {
         if let Some(activity) = &self.modpack_activity {
             ui.horizontal(|ui| { ui.spinner(); ui.label(RichText::new(activity).color(MUTED).small()); });
             if let Some(done) = activity_fraction(activity).or_else(|| file_fraction(activity)) {
-                ui.add(egui::ProgressBar::new(done).fill(ACCENT).show_percentage());
+                slim_bar(ui, done);
             }
         }
         let mut install = None;
@@ -1665,7 +1767,7 @@ impl App {
         wanted.extend(self.resource_installed.iter().map(|p| (p.slug.clone(), String::new())));
         self.load_icons(wanted);
         let game = self.profile_game();
-        ui.label(RichText::new("Resource Packs").size(22.0).color(TEXT));
+        ui.label(RichText::new("Resource Packs").size(24.0).heavy().color(TEXT));
         ui.label(RichText::new("Find and install compatible resource packs from Modrinth.").color(MUTED).small());
         if game.is_empty() {
             ui.label(RichText::new("Waiting for the Minecraft version list...").color(MUTED));
@@ -1685,7 +1787,7 @@ impl App {
         if let Some(error) = &self.resource_error { ui.label(RichText::new(error).color(BAD).small()); }
         if self.resource_busy.is_some() {
             ui.label(RichText::new(self.resource_activity.as_deref().unwrap_or("Downloading resource pack...")).color(ACCENT).small());
-            if let Some(fraction) = activity_fraction(self.resource_activity.as_deref().unwrap_or("")) { ui.add(egui::ProgressBar::new(fraction).fill(ACCENT).show_percentage()); }
+            if let Some(fraction) = activity_fraction(self.resource_activity.as_deref().unwrap_or("")) { slim_bar(ui, fraction); }
         }
         if !self.resource_installed.is_empty() {
             let mut remove = None;
@@ -1731,7 +1833,7 @@ impl App {
     }
 
     fn performance_page(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new("Performance Engine").size(26.0).strong().color(TEXT));
+        ui.label(RichText::new("Performance Engine").size(26.0).heavy().color(TEXT));
         ui.label(RichText::new("Hardware-aware memory and Java tuning for your Minecraft session.").color(MUTED));
         ui.add_space(8.0);
 
@@ -1741,33 +1843,33 @@ impl App {
         card(ui, Some("Hardware detection"), |ui| {
             egui::Grid::new("performance-hardware").num_columns(2).spacing([28.0, 8.0]).show(ui, |ui| {
                 ui.label(RichText::new("Processor").color(MUTED));
-                ui.label(RichText::new(&hardware.cpu_name).strong().color(TEXT));
+                ui.label(RichText::new(&hardware.cpu_name).semi().color(TEXT));
                 ui.end_row();
 
                 ui.label(RichText::new("Logical CPU threads").color(MUTED));
-                ui.label(RichText::new(hardware.logical_threads.to_string()).strong().color(TEXT));
+                ui.label(RichText::new(hardware.logical_threads.to_string()).semi().color(TEXT));
                 ui.end_row();
 
                 ui.label(RichText::new("Graphics processor").color(MUTED));
-                ui.label(RichText::new(hardware.gpu_summary()).strong().color(TEXT));
+                ui.label(RichText::new(hardware.gpu_summary()).semi().color(TEXT));
                 ui.end_row();
 
                 ui.label(RichText::new("Hardware tier").color(MUTED));
-                ui.label(RichText::new(hardware.tier.label()).strong().color(ACCENT));
+                ui.label(RichText::new(hardware.tier.label()).semi().color(ACCENT));
                 ui.end_row();
 
                 ui.label(RichText::new("Installed system RAM").color(MUTED));
                 ui.label(RichText::new(memory.map(|m| format!("{:.1} GB", m.total_gb()))
-                    .unwrap_or_else(|| "Unavailable".into())).strong().color(TEXT));
+                    .unwrap_or_else(|| "Unavailable".into())).semi().color(TEXT));
                 ui.end_row();
 
                 ui.label(RichText::new("Currently available RAM").color(MUTED));
                 ui.label(RichText::new(memory.map(|m| format!("{:.1} GB", m.available_gb()))
-                    .unwrap_or_else(|| "Unavailable".into())).strong().color(TEXT));
+                    .unwrap_or_else(|| "Unavailable".into())).semi().color(TEXT));
                 ui.end_row();
 
                 ui.label(RichText::new("Recommended Minecraft RAM").color(MUTED));
-                ui.label(RichText::new(format!("{} GB", self.recommended_ram)).strong().color(ACCENT));
+                ui.label(RichText::new(format!("{} GB", self.recommended_ram)).semi().color(ACCENT));
                 ui.end_row();
             });
             ui.add_space(6.0);
@@ -1813,7 +1915,7 @@ impl App {
                 reset = true;
             }
             ui.separator();
-            ui.label(RichText::new("Garbage collector").strong().color(TEXT));
+            ui.label(RichText::new("Garbage collector").semi().color(TEXT));
             ui.horizontal_wrapped(|ui| {
                 for p in performance::JvmProfile::ALL {
                     let usable = p != performance::JvmProfile::GenerationalZgc || performance::zgc_available(java_major);
@@ -1826,7 +1928,7 @@ impl App {
             if !performance::zgc_available(java_major) {
                 ui.label(RichText::new(format!("Generational ZGC needs Java 21; this profile uses Java {}.", java_major)).color(MUTED).small());
             }
-            ui.label(RichText::new("Generated JVM arguments").strong().color(TEXT));
+            ui.label(RichText::new("Generated JVM arguments").semi().color(TEXT));
             ui.add(egui::TextEdit::multiline(&mut jvm_preview)
                 .desired_rows(4)
                 .code_editor()
@@ -1930,7 +2032,7 @@ impl App {
         if gpu_changed && !self.settings.gpu_preference {
             if let Err(e) = forget_gpu_preferences(&self.mc_dir) {
                 self.last_error = Some(e.clone());
-                self.log.push(e);
+                self.push_log(e);
             }
         }
         if priority_changed || gpu_changed {
@@ -2098,7 +2200,7 @@ impl App {
             });
             if let Upd::Downloading { done, total } = &self.upd {
                 let f = if *total > 0 { *done as f32 / *total as f32 } else { 0.0 };
-                ui.add(egui::ProgressBar::new(f).fill(ACCENT).show_percentage());
+                slim_bar(ui, f);
             }
             if let Some(e) = &self.upd_error {
                 ui.label(RichText::new(e).color(BAD).small());
@@ -2166,6 +2268,7 @@ impl App {
         let mut sign_out = false;
         let window = egui::Window::new("Account")
             .open(&mut open)
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
             .collapsible(false)
             .resizable(false)
             .default_width(360.0);
@@ -2173,7 +2276,7 @@ impl App {
                 ui.label(RichText::new("Choose how you sign in.").color(MUTED));
                 ui.add_space(8.0);
                 if let Some(account) = &self.microsoft_account {
-                    ui.label(RichText::new(format!("Signed in as {}", account.username)).strong().color(TEXT));
+                    ui.label(RichText::new(format!("Signed in as {}", account.username)).semi().color(TEXT));
                     if ui.button("Sign out of Microsoft").clicked() { sign_out = true; }
                 } else {
                     ui.label(RichText::new("Sign in with Microsoft to play online with your Minecraft Java account.").color(MUTED).small());
@@ -2194,7 +2297,7 @@ impl App {
                 ui.add_enabled(false, egui::Button::new("Sign in with Ely.by"));
                 ui.label(RichText::new("Ely.by sign-in is not available yet.").color(MUTED).small());
                 ui.separator();
-                ui.label(RichText::new("Offline profile").strong().color(TEXT));
+                ui.label(RichText::new("Offline profile").semi().color(TEXT));
                 ui.label(RichText::new("Use a local player name for offline play.").color(MUTED).small());
                 ui.text_edit_singleline(&mut self.offline_username);
                 if ui.button("Save offline profile").clicked() { save_offline = true; }
@@ -2225,6 +2328,7 @@ impl eframe::App for App {
                 eprintln!("{}", summary);
             }
         }
+        self.trim_memory(ctx);
         design::set_game_running(ctx, self.game.is_some() || self.bench.is_some());
         design::set_paused(ctx, !game_watch::should_animate(self.settings.pause_while_playing, self.game.is_some() || self.bench.is_some()));
     }

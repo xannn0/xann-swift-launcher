@@ -22,16 +22,6 @@ void main() {
     gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
 }";
 
-const DOWN: &str = "
-uniform sampler2D src;
-uniform vec2 texel;
-in vec2 uv;
-out vec4 color;
-void main() {
-    color = 0.25 * (texture(src, uv + texel * vec2(-1.0, -1.0)) + texture(src, uv + texel * vec2(1.0, -1.0))
-                  + texture(src, uv + texel * vec2(-1.0, 1.0)) + texture(src, uv + texel * vec2(1.0, 1.0)));
-}";
-
 const BLUR: &str = "
 uniform sampler2D src;
 uniform vec2 step_uv;
@@ -79,11 +69,8 @@ struct Target {
 
 struct Gpu {
     vao: glow::VertexArray,
-    down: Program,
     blur: Program,
     fin: Program,
-    full: glow::Texture,
-    full_size: (i32, i32),
     a: Target,
     b: Target,
     weights: Vec<f32>,
@@ -206,26 +193,19 @@ impl Gpu {
             let header = if version.is_embedded { "#version 300 es\nprecision highp float;\n" } else { "#version 140\n" };
             let previous = gl.get_parameter_i32(glow::FRAMEBUFFER_BINDING);
             let vao = gl.create_vertex_array()?;
-            let down = compile(gl, header, DOWN, &["src", "texel"])?;
             let blur = compile(gl, header, BLUR, &["src", "step_uv", "weight"])?;
             let fin = compile(gl, header, FINAL, &["src", "area", "tint", "radius", "fade"])?;
             let small = small_size(window.0, window.1);
-            let full = texture(gl, window)?;
             let a = target(gl, small)?;
             let b = target(gl, small)?;
             gl.bind_framebuffer(glow::FRAMEBUFFER, u32::try_from(previous).ok().and_then(std::num::NonZeroU32::new).map(glow::NativeFramebuffer));
-            Ok(Gpu { vao, down, blur, fin, full, full_size: window, a, b, weights: gaussian_half_kernel(KERNEL_RADIUS) })
+            Ok(Gpu { vao, blur, fin, a, b, weights: gaussian_half_kernel(KERNEL_RADIUS) })
         }
     }
 
     /// Makes the textures match the window size (the window can be resized or move between screens).
     unsafe fn fit(&mut self, gl: &glow::Context, window: (i32, i32)) -> Result<(), String> {
         unsafe {
-            if self.full_size != window {
-                gl.bind_texture(glow::TEXTURE_2D, Some(self.full));
-                gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA8 as i32, window.0, window.1, 0, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelUnpackData::Slice(None));
-                self.full_size = window;
-            }
             let small = small_size(window.0, window.1);
             for t in [&mut self.a, &mut self.b] {
                 if t.size != small {
@@ -246,25 +226,18 @@ impl Gpu {
             let screen = u32::try_from(previous).ok().and_then(std::num::NonZeroU32::new).map(glow::NativeFramebuffer);
             self.fit(gl, (w, h))?;
 
-            // 1. Copy what is under the window.
-            gl.active_texture(glow::TEXTURE0);
-            gl.bind_texture(glow::TEXTURE_2D, Some(self.full));
-            gl.copy_tex_sub_image_2d(glow::TEXTURE_2D, 0, 0, 0, x, y, w, h);
-
+            // 1. Copy what is under the window straight into the small image (a scaled blit).
             gl.disable(glow::SCISSOR_TEST);
             gl.disable(glow::BLEND);
-            gl.bind_vertex_array(Some(self.vao));
             let small = self.a.size;
+            gl.bind_framebuffer(glow::READ_FRAMEBUFFER, screen);
+            gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(self.a.fbo));
+            gl.blit_framebuffer(x, y, x + w, y + h, 0, 0, small.0, small.1, glow::COLOR_BUFFER_BIT, glow::LINEAR);
+            gl.bind_vertex_array(Some(self.vao));
+            gl.active_texture(glow::TEXTURE0);
 
-            // 2. Shrink it.
-            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(self.a.fbo));
+            // 2. Blur it, horizontally then vertically, a couple of times.
             gl.viewport(0, 0, small.0, small.1);
-            gl.use_program(Some(self.down.id));
-            gl.uniform_1_i32(self.down.uniforms[0].as_ref(), 0);
-            gl.uniform_2_f32(self.down.uniforms[1].as_ref(), 1.0 / w as f32, 1.0 / h as f32);
-            gl.draw_arrays(glow::TRIANGLES, 0, 3);
-
-            // 3. Blur it, horizontally then vertically, a couple of times.
             gl.use_program(Some(self.blur.id));
             gl.uniform_1_i32(self.blur.uniforms[0].as_ref(), 0);
             gl.uniform_1_f32_slice(self.blur.uniforms[2].as_ref(), &self.weights);
@@ -279,7 +252,7 @@ impl Gpu {
                 }
             }
 
-            // 4. Draw it inside the window, tinted, with rounded corners.
+            // 3. Draw it inside the window, tinted, with rounded corners.
             gl.bind_framebuffer(glow::FRAMEBUFFER, screen);
             gl.viewport(x, y, w, h);
             gl.enable(glow::SCISSOR_TEST);

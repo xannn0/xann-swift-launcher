@@ -27,7 +27,11 @@ pub struct Conditions {
 }
 
 pub fn choose(c: Conditions) -> Glass {
-    let blocked = c.look == Look::Lite || c.minimized || c.game_running || c.disabled_by_env || c.gl_failed;
+    // Lite and "game running" no longer force the plain dim: the blur is one small image, drawn
+    // only while a dialog is open, so even weak PCs can afford it. A real GL failure, a minimised
+    // window or SWIFT_GLASS=off still fall back to the dim.
+    let _ = (c.look, c.game_running);
+    let blocked = c.minimized || c.disabled_by_env || c.gl_failed;
     if blocked { Glass::Scrim } else { Glass::Blur }
 }
 
@@ -99,9 +103,9 @@ mod tests {
     #[test]
     fn blur_only_when_nothing_blocks_it() {
         assert_eq!(choose(base()), Glass::Blur);
-        assert_eq!(choose(Conditions { look: Look::Lite, ..base() }), Glass::Scrim);
+        assert_eq!(choose(Conditions { look: Look::Lite, ..base() }), Glass::Blur);
+        assert_eq!(choose(Conditions { game_running: true, ..base() }), Glass::Blur);
         assert_eq!(choose(Conditions { minimized: true, ..base() }), Glass::Scrim);
-        assert_eq!(choose(Conditions { game_running: true, ..base() }), Glass::Scrim);
         assert_eq!(choose(Conditions { disabled_by_env: true, ..base() }), Glass::Scrim);
         assert_eq!(choose(Conditions { gl_failed: true, ..base() }), Glass::Scrim);
     }

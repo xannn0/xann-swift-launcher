@@ -292,7 +292,8 @@ pub(super) fn glass_closed(ctx: &egui::Context, name: &str) {
     ctx.animate_bool_with_time(egui::Id::unique(("glass-fade", name)), false, 0.0);
 }
 
-const GLASS_TINT: Color32 = Color32::from_rgba_premultiplied(34, 26, 66, 170);
+/// Light tint over the blurred launcher (premultiplied): the blur does the work, this only calms it.
+const BACKDROP_TINT: Color32 = Color32::from_rgba_premultiplied(8, 6, 16, 80);
 
 /// Shows `window` as frosted glass over whatever is behind it: a blurred, tinted copy of the
 /// screen when that is possible, otherwise a dimmed screen and a solid tinted panel.
@@ -315,35 +316,41 @@ pub(super) fn glass_window<R>(
     let radius = style.visuals.window_corner_radius.nw as f32;
     let screen = ctx.content_rect();
 
-    let mut frame = egui::Frame::window(&style).stroke(Stroke::NONE);
+    let mut frame = egui::Frame::window(&style).stroke(Stroke::NONE).inner_margin(egui::Margin::same(22));
+    // The backdrop is an area (not a bare painter layer) so egui orders it below the dialog.
+    let backdrop = |ctx: &egui::Context, paint: &dyn Fn(&egui::Painter, egui::Rect)| {
+        egui::Area::new(egui::Id::new("glass-backdrop"))
+            .order(egui::Order::Middle)
+            .fixed_pos(screen.min)
+            .interactable(false)
+            .show(ctx, |ui| {
+                let (rect, _) = ui.allocate_exact_size(screen.size(), egui::Sense::hover());
+                paint(ui.painter(), rect);
+            });
+    };
     frame = match mode {
-        glass::Glass::Blur => frame.fill(Color32::TRANSPARENT),
+        glass::Glass::Blur => {
+            // Everything behind the dialog is blurred and slightly darkened; the dialog is a clear panel on top.
+            if screen.is_positive() {
+                backdrop(ctx, &|painter, rect| {
+                    painter.add(glass_gl::shape(&shared, rect, BACKDROP_TINT, 0.0, fade));
+                });
+            }
+            frame.fill(Color32::from_rgba_unmultiplied(28, 22, 52, 238))
+        }
         glass::Glass::Scrim => {
             let dim = Color32::from_rgba_unmultiplied(8, 6, 18, (120.0 * fade) as u8);
-            ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::unique("glass-scrim"))).rect_filled(screen, 0.0, dim);
+            backdrop(ctx, &|painter, rect| {
+                painter.rect_filled(rect, 0.0, dim);
+            });
             frame.fill(Color32::from_rgba_unmultiplied(30, 26, 54, 240))
         }
     };
 
     let shown = window.frame(frame).show(ctx, add_contents);
     if let Some(shown) = &shown {
+        ctx.move_to_top(shown.response.layer_id);
         let painter = ctx.layer_painter(shown.response.layer_id);
-        let rect = shown.response.rect.intersect(screen);
-        if mode == glass::Glass::Blur && rect.is_positive() {
-            // The window's frame (shadow and a transparent fill) is the first shape of its layer,
-            // drawn before the title bar and contents. The glass goes right after it, so text stays on top.
-            let glass = glass_gl::shape(&shared, rect, GLASS_TINT, radius, fade);
-            ctx.graphics_mut(|g| {
-                if let Some(list) = g.get_mut(shown.response.layer_id) {
-                    if !list.is_empty() {
-                        list.mutate_shape(egui::layers::ShapeIdx(0), |clipped| {
-                            let frame = std::mem::replace(&mut clipped.shape, egui::Shape::Noop);
-                            clipped.shape = egui::Shape::Vec(vec![frame, glass]);
-                        });
-                    }
-                }
-            });
-        }
         painter.rect_stroke(shown.response.rect, radius, Stroke::new(1.0, Color32::from_white_alpha((56.0 * fade) as u8)), StrokeKind::Inside);
     }
     shown
@@ -715,7 +722,7 @@ impl App {
     }
 
     fn explore_items(&self) -> (Vec<Item>, bool, Option<String>) {
-        let has_mod = |slug: &str| self.extras.iter().any(|e| e.slug == slug) || (slug == "sodium" && self.status.is_some());
+        let has_mod = |slug: &str| self.extras.iter().any(|e| e.slug == slug) || (slug == "sodium" && self.status.is_some() && self.active_pack().is_none());
         let has_pack = |slug: &str| self.resource_installed.iter().any(|p| p.slug == slug);
         let has_modpack = |slug: &str| self.modpack_installed.iter().any(|p| p.slug == slug);
         let own = |slug: &str, title: &str, about: String| Item { slug: slug.into(), title: title.into(), description: about, downloads: None, installed: true };
@@ -727,7 +734,14 @@ impl App {
         let only = self.show_installed_only;
         match self.download_tab {
             DownloadTab::Mods => {
-                let items = if only { self.extras.iter().map(|e| own(&e.slug, &e.title, format!("Version {}", e.version))).collect() } else { hits!(self.mod_hits, has_mod) };
+                let items = if only {
+                    // Mods added from Explore first, then every other jar in this profile's mods folder.
+                    let mut v: Vec<Item> = self.extras.iter().map(|e| own(&e.slug, &e.title, format!("Version {}", e.version))).collect();
+                    let known: std::collections::HashSet<&String> = self.extras.iter().flat_map(|e| e.files.iter()).collect();
+                    v.extend(self.mod_jars.iter().filter(|j| !known.contains(j))
+                        .map(|j| own(j, j.trim_end_matches(".jar").trim_end_matches(".JAR"), "In this profile's mods folder".to_string())));
+                    v
+                } else { hits!(self.mod_hits, has_mod) };
                 (items, self.mod_loading, self.mod_error.clone())
             }
             DownloadTab::ResourcePacks => {

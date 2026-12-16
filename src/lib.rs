@@ -439,12 +439,12 @@ pub fn valid_game_version(v: &str) -> bool {
     !v.is_empty() && v.len() <= 32 && v.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-' || b == b'_')
 }
 
-fn pick_mod_version(net: &Net, cfg: &Config, project: &str, game: &str) -> Res<Option<Value>> {
+fn pick_mod_version(net: &Net, cfg: &Config, project: &str, game: &str, loader: &str) -> Res<Option<Value>> {
     let url = format!(
         "{}/v2/project/{}/version?loaders={}&game_versions={}",
         cfg.modrinth_api,
         pct(project),
-        pct("[\"fabric\"]"),
+        pct(&format!("[\"{}\"]", loader)),
         pct(&format!("[\"{}\"]", game))
     );
     let list = match net.get(&url)? {
@@ -452,11 +452,11 @@ fn pick_mod_version(net: &Net, cfg: &Config, project: &str, game: &str) -> Res<O
         Some(b) => serde_json::from_slice::<Value>(&b).map_err(|_| format!("Unreadable reply for mod {}", project))?,
     };
     let arr = list.as_array().cloned().unwrap_or_default();
-    Ok(mods::choose_best(&arr, game))
+    Ok(mods::choose_best(&arr, game, loader))
 }
 
 /// Returns the chosen versions (including required dependencies), keyed in order.
-fn resolve_mods(net: &Net, cfg: &Config, game: &str, slugs: &[String], log: &dyn Fn(&str)) -> Res<Vec<Value>> {
+fn resolve_mods(net: &Net, cfg: &Config, game: &str, loader: &str, slugs: &[String], log: &dyn Fn(&str)) -> Res<Vec<Value>> {
     let mut chosen: Vec<Value> = Vec::new();
     let mut seen_projects: HashSet<String> = HashSet::new();
     let mut tried: HashSet<String> = HashSet::new();
@@ -468,7 +468,7 @@ fn resolve_mods(net: &Net, cfg: &Config, game: &str, slugs: &[String], log: &dyn
         if !tried.insert(project.clone()) {
             continue;
         }
-        let version = match pick_mod_version(net, cfg, &project, game)? {
+        let version = match pick_mod_version(net, cfg, &project, game, loader)? {
             Some(v) => v,
             None => {
                 if project == CORE_MOD {
@@ -599,7 +599,7 @@ fn install_mods(net: &Net, cfg: &Config, game_dir: &Path, game: &str, slugs: &[S
         .unwrap_or_default();
 
     log(&format!("Finding mods for Minecraft {}...", game));
-    let chosen = resolve_mods(net, cfg, game, slugs, log)?;
+    let chosen = resolve_mods(net, cfg, game, "fabric", slugs, log)?;
     progress(0.15);
     let mut installed = Vec::new();
     for (i, v) in chosen.iter().enumerate() {

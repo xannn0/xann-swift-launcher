@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.12.0
+
+- Installed mods now follow the selected profile or modpack. The Installed list, mod search, install and remove all use that profile's own mods folder, and a modpack uses its own loader and Minecraft version instead of Fabric. The Installed filter also lists every .jar in the profile's mods folder.
+- Dialogs now blur the whole launcher behind them (the dialog stays sharp and centered) instead of only dimming it. Blur also works in Lite mode and while a game is running; a minimized launcher, `SWIFT_GLASS=off` or a graphics error still use the dimmed screen. The blur also uses less video memory.
+- Download and install progress bars are now slim (at most 380 points wide) with the percentage beside them.
+- Headings and labels use real Inter SemiBold and Bold instead of the plain weight, card titles are easier to read, and buttons and title bars follow the purple theme instead of flat grey.
+- The launcher uses less memory: it gives unused memory back to Windows after start-up, shortly after Minecraft launches, and while it is in the background. The install log and mod icon cache are now capped.
+
 ## 1.11.0
 
 - The install progress bar is smoother: it eases toward the real progress, never moves backwards, shows a moving highlight while it is waiting, and shows the current step under the bar.

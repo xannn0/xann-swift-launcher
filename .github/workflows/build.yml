@@ -13,10 +13,10 @@ on:
         type: boolean
         default: false
       release_tag:
-        description: "Release tag to create (example: v1.11.0)"
+        description: "Release tag to create (example: v1.12.0)"
         required: true
         type: string
-        default: "v1.11.0"
+        default: "v1.12.0"
 
 permissions:
   contents: read
