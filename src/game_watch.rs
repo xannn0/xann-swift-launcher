@@ -10,9 +10,9 @@ use std::time::Duration;
 /// What the launcher window does once Minecraft has started.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum AfterLaunch {
-    #[default]
     KeepOpen,
     Minimize,
+    #[default]
     Close,
 }
 

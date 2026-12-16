@@ -1028,7 +1028,7 @@ impl App {
             self.start_install();
         }
         if self.busy.is_some() {
-            ui.add(egui::ProgressBar::new(self.bar.shown()).fill(ACCENT).show_percentage());
+            super::slim_bar(ui, self.bar.shown());
         }
     }
 
@@ -1056,11 +1056,11 @@ impl App {
             c.fill(r, 3.0, Color32::from_white_alpha(46));
         }
         // 60 fps only while something is actually moving; otherwise just often enough to notice a stall.
-        if moving || waiting {
-            ctx.request_repaint_after(std::time::Duration::from_millis(16));
-        } else {
-            ctx.request_repaint_after(std::time::Duration::from_millis(250));
-        }
+        // 60 fps only while something is moving on a Smooth interface that is in front; Lite uses 30 fps,
+        // a background window 2 fps, and an idle bar just often enough to notice a stall.
+        let in_front = ctx.input(|i| i.focused && !i.viewport().minimized.unwrap_or(false));
+        let gap = if !in_front { 500 } else if moving || waiting { if look(ctx) == uimode::Look::Lite { 33 } else { 16 } } else { 250 };
+        ctx.request_repaint_after(std::time::Duration::from_millis(gap));
         let step = self.log.iter().rev().find(|l| !l.trim().is_empty()).map(|l| l.trim().trim_start_matches(['+', '=', ' ']).to_string());
         if let Some(step) = step {
             c.para(X, 392.0, &step, 12.0, Weight::Regular, MUTED, W, 1);

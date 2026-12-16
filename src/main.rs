@@ -171,6 +171,7 @@ struct App {
     last_trim: f64,
     trimmed_startup: bool,
     trimmed_for_game: bool,
+    low_priority: bool,
     download_tab: DownloadTab,
     resource_query: String,
     resource_hits: Vec<resource_packs::ResourcePack>,
@@ -282,6 +283,7 @@ impl App {
             last_trim: -1000.0,
             trimmed_startup: false,
             trimmed_for_game: false,
+            low_priority: false,
             download_tab: DownloadTab::Mods,
             resource_query: String::new(),
             resource_hits: Vec::new(),
@@ -354,6 +356,11 @@ impl App {
         let hidden = ctx.input(|i| !i.focused || i.viewport().minimized.unwrap_or(false));
         let playing = self.game.is_some() || self.bench.is_some();
         if !playing { self.trimmed_for_game = false; }
+        // Give the game and other programs the CPU first while Minecraft runs or the window is in the background.
+        if (playing || hidden) != self.low_priority {
+            self.low_priority = playing || hidden;
+            swift_core::winsys::set_background_priority(self.low_priority);
+        }
         let due = (!self.trimmed_startup && now > 6.0)
             || (playing && !self.trimmed_for_game && now - self.last_trim > 4.0)
             || (hidden && now - self.last_trim > 30.0);
@@ -661,6 +668,7 @@ impl App {
     fn game_started(&mut self, child: Child) {
         self.game_id += 1;
         let id = self.game_id;
+        self.mod_icons.clear(); // pictures reload when needed; Minecraft can use the memory now
         let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
         self.game = Some(RunningGame::watch(child, move |result| {
             let _ = tx.send(Msg::GameExited { id, result });

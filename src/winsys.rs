@@ -13,9 +13,26 @@ pub fn game_creation_flags(high_priority: bool) -> u32 {
     CREATE_NO_WINDOW | if high_priority { HIGH_PRIORITY_CLASS } else { 0 }
 }
 
-/// Hands the pages the launcher is not using right now back to the system, so Task Manager shows
-/// what the launcher actually needs instead of everything it has touched since it started. Pages
-/// come back on demand when they are used again. No-op outside Windows.
+/// Lets the game and other programs have the CPU first while the launcher is in the background
+/// or Minecraft is running. No-op outside Windows.
+pub fn set_background_priority(background: bool) {
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetCurrentProcess() -> isize;
+            fn SetPriorityClass(process: isize, class: u32) -> i32;
+        }
+        const NORMAL_PRIORITY_CLASS: u32 = 0x0000_0020;
+        const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
+        unsafe {
+            SetPriorityClass(GetCurrentProcess(), if background { BELOW_NORMAL_PRIORITY_CLASS } else { NORMAL_PRIORITY_CLASS });
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = background;
+}
+
 pub fn trim_working_set() {
     #[cfg(windows)]
     {
