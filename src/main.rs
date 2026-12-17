@@ -172,6 +172,8 @@ struct App {
     trimmed_startup: bool,
     trimmed_for_game: bool,
     low_priority: bool,
+    last_memory_check: f64,
+    last_free: f64,
     download_tab: DownloadTab,
     resource_query: String,
     resource_hits: Vec<resource_packs::ResourcePack>,
@@ -284,6 +286,8 @@ impl App {
             trimmed_startup: false,
             trimmed_for_game: false,
             low_priority: false,
+            last_memory_check: -1000.0,
+            last_free: -1000.0,
             download_tab: DownloadTab::Mods,
             resource_query: String::new(),
             resource_hits: Vec::new(),
@@ -357,6 +361,16 @@ impl App {
         let playing = self.game.is_some() || self.bench.is_some();
         if !playing { self.trimmed_for_game = false; }
         // Give the game and other programs the CPU first while Minecraft runs or the window is in the background.
+        // Automatic RAM clean-up: when the computer is nearly out of memory, free everything the launcher can.
+        if self.settings.auto_free_ram && now - self.last_memory_check >= 5.0 {
+            self.last_memory_check = now;
+            if let Some((used, free_mb)) = swift_core::winsys::memory_load() {
+                if swift_core::winsys::memory_is_tight(used, free_mb) && now - self.last_free >= 60.0 {
+                    self.last_free = now;
+                    self.free_launcher_memory();
+                }
+            }
+        }
         if (playing || hidden) != self.low_priority {
             self.low_priority = playing || hidden;
             swift_core::winsys::set_background_priority(self.low_priority);
@@ -374,6 +388,22 @@ impl App {
         } else if hidden {
             ctx.request_repaint_after(std::time::Duration::from_secs(30));
         }
+    }
+
+    /// Drops everything the launcher can reload later and hands the freed pages back to Windows.
+    /// This only frees the launcher's own memory; it never touches Minecraft or other programs.
+    fn free_launcher_memory(&mut self) {
+        self.mod_icons.clear();
+        self.mod_hits.clear();
+        self.mod_game.clear();
+        if self.log.len() > 40 {
+            let cut = self.log.len() - 40;
+            self.log.drain(..cut);
+        }
+        self.ctx.forget_all_images();
+        swift_core::winsys::trim_working_set();
+        self.last_trim = self.ctx.input(|i| i.time);
+        self.ctx.request_repaint();
     }
 
     /// Appends to the install log, keeping only the most recent lines.
@@ -2015,6 +2045,10 @@ impl App {
             ui.label(RichText::new(format!(
                 "Auto uses Lite on entry-level computers. Lite keeps only short hover feedback, drops the button glow and uses a smaller background image. Using {} now.",
                 if used == swift_core::uimode::Look::Lite { "Lite" } else { "Smooth" })).color(MUTED).small());
+        });
+        card(ui, Some("Memory"), |ui| {
+            play_changed |= ui.checkbox(&mut self.settings.auto_free_ram, "Free the launcher's memory automatically when RAM is almost full").changed();
+            ui.label(RichText::new("When the computer is 90% full or has under 800 MB free, Swift drops its cached pictures and lists and gives that memory back to Windows. It only frees Swift's own memory and never touches Minecraft or other programs.").color(MUTED).small());
         });
         card(ui, Some("While Minecraft runs"), |ui| {
             play_changed |= ui.checkbox(&mut self.settings.pause_while_playing,

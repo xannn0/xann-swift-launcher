@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.14.0
+
+- New automatic RAM clean-up (Performance > Memory, on by default). When the computer is 90% full or has under 800 MB free, Swift drops its cached pictures and lists and gives that memory back to Windows, at most once a minute. It only frees Swift's own memory and never touches Minecraft or other programs.
+
 ## 1.13.0
 
 - More performance for low-end computers. Lite mode now skips edge smoothing, which means less work for the CPU on every frame, and loads smaller mod pictures.

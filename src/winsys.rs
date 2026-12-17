@@ -33,6 +33,35 @@ pub fn set_background_priority(background: bool) {
     let _ = background;
 }
 
+/// How full the computer's RAM is: (percent in use, megabytes still available). `None` outside Windows.
+pub fn memory_load() -> Option<(u32, u64)> {
+    #[cfg(windows)]
+    {
+        #[repr(C)]
+        struct MemoryStatusEx {
+            length: u32, load: u32, total_phys: u64, avail_phys: u64, total_page: u64,
+            avail_page: u64, total_virtual: u64, avail_virtual: u64, avail_extended: u64,
+        }
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GlobalMemoryStatusEx(buffer: *mut MemoryStatusEx) -> i32;
+        }
+        let mut status = MemoryStatusEx { length: std::mem::size_of::<MemoryStatusEx>() as u32, load: 0, total_phys: 0,
+            avail_phys: 0, total_page: 0, avail_page: 0, total_virtual: 0, avail_virtual: 0, avail_extended: 0 };
+        if unsafe { GlobalMemoryStatusEx(&mut status) } != 0 {
+            return Some((status.load, status.avail_phys / (1024 * 1024)));
+        }
+    }
+    None
+}
+
+/// True when the computer is close to running out of RAM: 90 % or more in use, or under 800 MB free.
+pub fn memory_is_tight(percent_used: u32, available_mb: u64) -> bool {
+    percent_used >= 90 || available_mb < 800
+}
+
+/// Hands the pages the launcher is not using right now back to the system, so Task Manager shows
+/// what the launcher actually needs. Pages come back on demand. No-op outside Windows.
 pub fn trim_working_set() {
     #[cfg(windows)]
     {
@@ -45,6 +74,18 @@ pub fn trim_working_set() {
         unsafe {
             SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
         }
+    }
+}
+
+#[cfg(test)]
+mod memory_tests {
+    use super::memory_is_tight;
+    #[test]
+    fn tight_only_when_nearly_full() {
+        assert!(memory_is_tight(93, 4000));
+        assert!(memory_is_tight(70, 500));
+        assert!(!memory_is_tight(70, 4000));
+        assert!(!memory_is_tight(89, 800));
     }
 }
 
