@@ -253,6 +253,8 @@ pub(super) fn set_look(ctx: &egui::Context, new: uimode::Look) {
         return;
     }
     ctx.data_mut(|d| d.insert_temp(egui::Id::unique(LOOK), new));
+    // Lite skips edge smoothing: noticeably less CPU work per frame on slow computers.
+    ctx.tessellation_options_mut(|o| o.feathering = new != uimode::Look::Lite);
     if !paused(ctx) {
         ctx.global_style_mut(|s| s.animation_time = animation_time(new));
     }

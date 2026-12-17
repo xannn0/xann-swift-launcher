@@ -907,7 +907,8 @@ impl App {
                 Msg::ModIcon { slug, bytes } => {
                     if let Some(bytes) = bytes {
                         if let Ok(decoded) = image::load_from_memory(&bytes) {
-                            let rgba = decoded.thumbnail(96, 96).to_rgba8();
+                            let side = if design::look(&self.ctx) == swift_core::uimode::Look::Lite { 64 } else { 96 };
+                            let rgba = decoded.thumbnail(side, side).to_rgba8();
                             let size = [rgba.width() as usize, rgba.height() as usize];
                             let color = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
                             let texture = self.ctx.load_texture(
@@ -2338,7 +2339,8 @@ impl eframe::App for App {
         }
         self.trim_memory(ctx);
         design::set_game_running(ctx, self.game.is_some() || self.bench.is_some());
-        design::set_paused(ctx, !game_watch::should_animate(self.settings.pause_while_playing, self.game.is_some() || self.bench.is_some()));
+        let hidden = ctx.input(|i| !i.focused || i.viewport().minimized.unwrap_or(false));
+        design::set_paused(ctx, hidden || !game_watch::should_animate(self.settings.pause_while_playing, self.game.is_some() || self.bench.is_some()));
     }
 
     /// Closing the launcher must not leave a benchmark's game or PresentMon running.
