@@ -2,15 +2,12 @@
 
 ## 1.14.0
 
-- New automatic RAM clean-up (Performance > Memory, on by default). When the computer is 90% full or has under 800 MB free, Swift drops its cached pictures and lists and gives that memory back to Windows, at most once a minute. It only frees Swift's own memory and never touches Minecraft or other programs.
-
-## 1.13.0
-
 - More performance for low-end computers. Lite mode now skips edge smoothing, which means less work for the CPU on every frame, and loads smaller mod pictures.
 - The launcher stops all animation and frame updates while its window is in the background or minimized, so it uses almost no CPU when you are not looking at it.
 - The launcher uses less CPU: the install bar animates at 30 fps on Lite and only twice a second while the window is in the background, and on Windows the launcher runs at lower priority while Minecraft is running or the window is in the background, so the game and your other programs get the CPU first.
 - New installs now close the launcher when Minecraft starts, so it uses no memory or CPU while you play. You can change this under "After Minecraft starts" in Settings (Keep open, Minimize or Close). Existing settings are not changed.
 - Mod pictures are freed when Minecraft starts so the game can use that memory.
+- New automatic RAM clean-up (Performance > Memory, on by default). When the computer is 90% full or has under 800 MB free, Swift drops its cached pictures and lists and gives that memory back to Windows, at most once a minute. It only frees Swift's own memory and never touches Minecraft or other programs.
 
 ## 1.12.0
 
