@@ -2,20 +2,17 @@
 
 ## 1.14.0
 
+- Installed mods now follow the selected profile or modpack. The Installed list, mod search, install and remove all use that profile's own mods folder, and a modpack uses its own loader and Minecraft version instead of Fabric. The Installed filter also lists every .jar in the profile's mods folder.
+- Dialogs now blur the whole launcher behind them (the dialog stays sharp and centered) instead of only dimming it. Blur also works in Lite mode and while a game is running; a minimized launcher, `SWIFT_GLASS=off` or a graphics error still use the dimmed screen. The blur also uses less video memory.
+- Every download and install progress bar is now slim (at most 380 points wide) with the percentage beside them.
+- Headings and labels use real Inter SemiBold and Bold instead of the plain weight, card titles are easier to read, and buttons and title bars follow the purple theme instead of flat grey.
+- The launcher uses less memory: it gives unused memory back to Windows after start-up, shortly after Minecraft launches, and while it is in the background. The install log and mod icon cache are now capped.
 - More performance for low-end computers. Lite mode now skips edge smoothing, which means less work for the CPU on every frame, and loads smaller mod pictures.
 - The launcher stops all animation and frame updates while its window is in the background or minimized, so it uses almost no CPU when you are not looking at it.
 - The launcher uses less CPU: the install bar animates at 30 fps on Lite and only twice a second while the window is in the background, and on Windows the launcher runs at lower priority while Minecraft is running or the window is in the background, so the game and your other programs get the CPU first.
 - New installs now close the launcher when Minecraft starts, so it uses no memory or CPU while you play. You can change this under "After Minecraft starts" in Settings (Keep open, Minimize or Close). Existing settings are not changed.
 - Mod pictures are freed when Minecraft starts so the game can use that memory.
 - New automatic RAM clean-up (Performance > Memory, on by default). When the computer is 90% full or has under 800 MB free, Swift drops its cached pictures and lists and gives that memory back to Windows, at most once a minute. It only frees Swift's own memory and never touches Minecraft or other programs.
-
-## 1.12.0
-
-- Installed mods now follow the selected profile or modpack. The Installed list, mod search, install and remove all use that profile's own mods folder, and a modpack uses its own loader and Minecraft version instead of Fabric. The Installed filter also lists every .jar in the profile's mods folder.
-- Dialogs now blur the whole launcher behind them (the dialog stays sharp and centered) instead of only dimming it. Blur also works in Lite mode and while a game is running; a minimized launcher, `SWIFT_GLASS=off` or a graphics error still use the dimmed screen. The blur also uses less video memory.
-- Every download and install progress bar is now slim (at most 380 points wide) with the percentage beside them.
-- Headings and labels use real Inter SemiBold and Bold instead of the plain weight, card titles are easier to read, and buttons and title bars follow the purple theme instead of flat grey.
-- The launcher uses less memory: it gives unused memory back to Windows after start-up, shortly after Minecraft launches, and while it is in the background. The install log and mod icon cache are now capped.
 
 ## 1.11.0
 
