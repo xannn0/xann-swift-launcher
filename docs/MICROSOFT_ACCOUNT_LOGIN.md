@@ -10,8 +10,18 @@ Swift Launcher uses the system browser for Microsoft sign-in. The desktop flow u
 4. Completes Microsoft, Xbox Live, XSTS, and Minecraft Services authentication.
 5. Fetches the Minecraft Java profile. Sign-in is rejected when Minecraft Services reports that the account has no Java profile.
 6. Keeps the Minecraft access token in memory so the Play button can launch using the authenticated profile.
+7. Saves the Microsoft refresh token in the operating system's secure credential store (Windows Credential Manager, macOS Keychain) so the login survives closing the launcher.
 
-The access token is not written to settings or logs. Closing Swift Launcher clears the in-memory session, so this first test implementation requires signing in again after reopening the app. Token refresh and secure credential storage are intentionally left for a follow-up implementation.
+## Staying signed in
+
+When Swift Launcher opens, it looks for the saved refresh token and exchanges it for a fresh Microsoft token, then repeats the Xbox Live, XSTS, and Minecraft Services steps. No browser window opens. Microsoft rotates the refresh token on every use, so the newest one is saved each time.
+
+- **Sign out** deletes the saved token.
+- If Microsoft rejects the saved token (expired, revoked, or the password changed), it is deleted and the normal sign-in button is shown.
+- If the computer is offline, the saved token is kept and the launcher tries again next time.
+- Only accounts that were verified as owning Minecraft Java are remembered.
+
+The access token and refresh token are never written to settings.json or logs. On Linux there is no credential-store backend, so the login is not remembered there.
 
 ## Microsoft app registration
 

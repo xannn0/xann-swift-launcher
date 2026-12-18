@@ -1,6 +1,6 @@
 [package]
 name = "swift-launcher"
-version = "1.14.0"
+version = "1.15.0"
 edition = "2021"
 description = "Swift Launcher - one-step FPS profile installer for the official Minecraft Launcher"
 
@@ -20,6 +20,7 @@ path = "src/bin/swift-launcher-cli.rs"
 base64 = "0.22"
 ureq = "2"
 mc-launcher-core = "0.1.2"
+keyring = { version = "3", default-features = false, features = ["windows-native", "apple-native"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.10"
 sha1 = "0.10"

@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.15.0
+
+- Microsoft sign-in is now remembered. Swift Launcher keeps your login in Windows Credential Manager (macOS Keychain) and signs you back in automatically when you open it, so you don't have to log in every time. Sign out removes the saved login.
+
 ## 1.14.0
 
 - Installed mods now follow the selected profile or modpack. The Installed list, mod search, install and remove all use that profile's own mods folder, and a modpack uses its own loader and Minecraft version instead of Fabric. The Installed filter also lists every .jar in the profile's mods folder.

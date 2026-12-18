@@ -54,6 +54,8 @@ enum Msg {
     ModpackActivity(String),
     ModpackRemoved { slug: String, result: Res<()> },
     MicrosoftLogin(Res<MicrosoftAccount>),
+    /// Result of silently signing in with the login saved by an earlier session; None = nothing saved.
+    MicrosoftRestored(Option<Res<MicrosoftAccount>>),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -121,6 +123,8 @@ struct App {
     offline_username: String,
     microsoft_account: Option<MicrosoftAccount>,
     auth_busy: bool,
+    /// True while the saved Microsoft login is being restored in the background.
+    auth_restoring: bool,
     auth_error: Option<String>,
     profiles_open: bool,
     art: Option<egui::TextureHandle>,
@@ -243,6 +247,7 @@ impl App {
             offline_username: settings.player_name.clone(),
             microsoft_account: None,
             auth_busy: false,
+            auth_restoring: false,
             auth_error: None,
             profiles_open: false,
             art: None,
@@ -322,6 +327,7 @@ impl App {
         app.modpack_installed = modpacks::list_installed(&app.mc_dir);
         app.resource_installed = resource_packs::list_installed(&app.profile_dir());
         app.load_versions();
+        app.restore_microsoft_login();
         if app.settings.check_on_startup {
             app.start_check();
         }
@@ -628,8 +634,25 @@ impl App {
         self.confirm_remove = false;
     }
 
+    /// Signs back in with the login remembered from the last session, without opening the browser.
+    fn restore_microsoft_login(&mut self) {
+        self.auth_restoring = true;
+        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+        thread::spawn(move || {
+            let _ = tx.send(Msg::MicrosoftRestored(auth::restore_session()));
+            ctx.request_repaint();
+        });
+    }
+
+    /// Signs out and deletes the remembered login so the next launch asks again.
+    fn sign_out_microsoft(&mut self) {
+        auth::forget_session();
+        self.microsoft_account = None;
+        self.auth_error = None;
+    }
+
     fn start_microsoft_login(&mut self) {
-        if self.auth_busy || self.microsoft_account.is_some() { return; }
+        if self.auth_busy || self.auth_restoring || self.microsoft_account.is_some() { return; }
         self.auth_busy = true;
         self.auth_error = None;
         let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
@@ -843,6 +866,17 @@ impl App {
     fn drain(&mut self) {
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
+                Msg::MicrosoftRestored(result) => {
+                    self.auth_restoring = false;
+                    // A manual sign-in that finished first wins; never overwrite it.
+                    if self.microsoft_account.is_none() {
+                        match result {
+                            Some(Ok(account)) => { self.auth_error = None; self.microsoft_account = Some(account); }
+                            Some(Err(error)) => self.auth_error = Some(error),
+                            None => {}
+                        }
+                    }
+                }
                 Msg::MicrosoftLogin(result) => {
                     self.auth_busy = false;
                     match result {
@@ -1335,15 +1369,18 @@ impl App {
                 if ui.small_button("Sign out").clicked() { sign_out = true; }
             } else {
                 ui.label(RichText::new("Sign in to play online with your Microsoft Minecraft account.").color(MUTED).small());
-                if ui.add_enabled(!self.auth_busy, primary_button("Sign in with Microsoft")).clicked() { start_login = true; }
+                if ui.add_enabled(!self.auth_busy && !self.auth_restoring, primary_button("Sign in with Microsoft")).clicked() { start_login = true; }
+                if self.auth_restoring {
+                    ui.horizontal(|ui| { ui.spinner(); ui.label(RichText::new("Signing you back in...").color(MUTED).small()); });
+                }
                 if self.auth_busy {
                     ui.horizontal(|ui| { ui.spinner(); ui.label(RichText::new("Waiting for Microsoft sign-in in your browser...").color(MUTED).small()); });
                 }
             }
             if let Some(error) = &self.auth_error { ui.label(RichText::new(error).color(BAD).small()); }
-            ui.label(RichText::new("Your sign-in token stays in memory and is cleared when Swift Launcher closes.").color(MUTED).small());
+            ui.label(RichText::new("You stay signed in between launches. Your login is kept in your system's secure credential store, and Sign out removes it.").color(MUTED).small());
         });
-        if sign_out { self.microsoft_account = None; self.auth_error = None; }
+        if sign_out { self.sign_out_microsoft(); }
         if start_login { self.start_microsoft_login(); }
     }
 
@@ -2323,8 +2360,11 @@ impl App {
                     if ui.button("Sign out of Microsoft").clicked() { sign_out = true; }
                 } else {
                     ui.label(RichText::new("Sign in with Microsoft to play online with your Minecraft Java account.").color(MUTED).small());
-                    if ui.add_enabled(!self.auth_busy, egui::Button::new("Continue with Microsoft").fill(ACCENT)).clicked() {
+                    if ui.add_enabled(!self.auth_busy && !self.auth_restoring, egui::Button::new("Continue with Microsoft").fill(ACCENT)).clicked() {
                         start_login = true;
+                    }
+                    if self.auth_restoring {
+                        ui.horizontal(|ui| { ui.spinner(); ui.label(RichText::new("Signing you back in...").color(MUTED).small()); });
                     }
                     if self.auth_busy {
                         ui.horizontal(|ui| {
@@ -2351,10 +2391,7 @@ impl App {
             self.notice = Some(Notice { good: true, text: format!("Offline profile saved as {}.", self.offline_username) });
             self.profiles_open = false;
         }
-        if sign_out {
-            self.microsoft_account = None;
-            self.auth_error = None;
-        }
+        if sign_out { self.sign_out_microsoft(); }
         if start_login { self.start_microsoft_login(); }
     }
 

@@ -1,7 +1,10 @@
 //! Browser-based Microsoft account sign-in for Minecraft Java.
 //!
-//! Uses the PKCE flow from mc-launcher-core. Tokens are deliberately kept in
-//! memory only in this first implementation; nothing secret is written to disk.
+//! Uses the PKCE flow from mc-launcher-core. Only the long-lived Microsoft
+//! refresh token is remembered, and it lives in the operating system's secure
+//! credential store (Windows Credential Manager / macOS Keychain), never in
+//! settings.json or the logs. The short-lived Minecraft access token stays in
+//! memory and is re-created from the refresh token each time the launcher opens.
 
 use mc_launcher_core::auth::microsoft_account::{
     authenticate_with_xbl, authenticate_with_xsts, get_authorization_token, get_profile,
@@ -17,6 +20,10 @@ use std::time::{Duration, Instant};
 /// It is not a client secret and is safe to ship in a desktop application.
 const DEFAULT_CLIENT_ID: &str = "e9e33ce6-840f-4472-b0af-23a3a7c3b705";
 const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(300);
+const TOKEN_URL: &str = "https://login.microsoftonline.com/consumers/oauth2/v2.0/token";
+const SCOPE: &str = "XboxLive.signin offline_access";
+const KEYRING_SERVICE: &str = "SwiftLauncher";
+const KEYRING_USER: &str = "microsoft-refresh-token";
 
 #[derive(Clone)]
 pub struct MicrosoftAccount {
@@ -25,13 +32,113 @@ pub struct MicrosoftAccount {
     pub access_token: String,
 }
 
+fn client_id() -> String {
+    std::env::var("SWIFT_MSA_CLIENT_ID")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| DEFAULT_CLIENT_ID.to_string())
+}
+
+fn credential_entry() -> Result<keyring::Entry, String> {
+    keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER)
+        .map_err(|e| format!("Could not open the secure credential store: {}", e))
+}
+
+fn save_refresh_token(token: &str) {
+    if token.trim().is_empty() {
+        return;
+    }
+    // Failing to remember the login must never break signing in; the person
+    // just has to sign in again next time.
+    if let Ok(entry) = credential_entry() {
+        let _ = entry.set_password(token);
+    }
+}
+
+fn load_refresh_token() -> Option<String> {
+    credential_entry()
+        .ok()?
+        .get_password()
+        .ok()
+        .filter(|token| !token.trim().is_empty())
+}
+
+/// Removes the remembered login. Called on sign out and when Microsoft rejects
+/// the saved token (expired, revoked, or password changed).
+pub fn forget_session() {
+    if let Ok(entry) = credential_entry() {
+        let _ = entry.delete_credential();
+    }
+}
+
+/// Tries to sign in again using the login saved by a previous session.
+///
+/// Returns `None` when nothing was saved. A saved login that Microsoft no longer
+/// accepts is deleted, so the person sees the normal sign-in button. A network
+/// problem keeps the saved login so the next launch can try again.
+pub fn restore_session() -> Option<Result<MicrosoftAccount, String>> {
+    let saved = load_refresh_token()?;
+    let client_id = client_id();
+
+    let response = ureq::post(TOKEN_URL).send_form(&[
+        ("client_id", client_id.as_str()),
+        ("scope", SCOPE),
+        ("refresh_token", saved.as_str()),
+        ("grant_type", "refresh_token"),
+    ]);
+
+    let body: serde_json::Value = match response {
+        Ok(response) => match response.into_string().map_err(|e| e.to_string())
+            .and_then(|text| serde_json::from_str(&text).map_err(|e| e.to_string()))
+        {
+            Ok(value) => value,
+            Err(e) => return Some(Err(format!("Could not read Microsoft's response: {}", e))),
+        },
+        Err(ureq::Error::Status(status, response)) => {
+            let body: serde_json::Value = response.into_string().ok()
+                .and_then(|text| serde_json::from_str(&text).ok())
+                .unwrap_or_default();
+            if refresh_token_is_dead(status, &body) {
+                forget_session();
+                return Some(Err("Your saved Microsoft login expired. Please sign in again.".into()));
+            }
+            return Some(Err(format!("Microsoft could not refresh your login (HTTP {}).", status)));
+        }
+        Err(_) => {
+            return Some(Err("Could not reach Microsoft to restore your login. It will try again next time you open Swift Launcher.".into()));
+        }
+    };
+
+    let Some(access_token) = body.get("access_token").and_then(serde_json::Value::as_str) else {
+        return Some(Err("Microsoft did not return a new access token.".into()));
+    };
+    // Microsoft rotates refresh tokens; keep the newest one.
+    if let Some(new_refresh) = body.get("refresh_token").and_then(serde_json::Value::as_str) {
+        save_refresh_token(new_refresh);
+    }
+
+    Some(
+        minecraft_login(access_token)
+            .map(|(username, uuid, access_token)| MicrosoftAccount { username, uuid, access_token })
+            .map_err(|message| format!("Minecraft account verification failed: {}", message)),
+    )
+}
+
+/// True when the saved token can never work again (as opposed to a temporary failure).
+fn refresh_token_is_dead(status: u16, body: &serde_json::Value) -> bool {
+    if status == 401 {
+        return true;
+    }
+    matches!(
+        body.get("error").and_then(serde_json::Value::as_str),
+        Some("invalid_grant") | Some("interaction_required") | Some("invalid_client")
+    )
+}
+
 /// Starts Microsoft sign-in in the system browser and validates the resulting
 /// Minecraft Java profile through Microsoft, Xbox Live, XSTS, and Minecraft Services.
 pub fn sign_in() -> Result<MicrosoftAccount, String> {
-    let client_id = std::env::var("SWIFT_MSA_CLIENT_ID")
-        .ok()
-        .filter(|value| !value.trim().is_empty())
-        .unwrap_or_else(|| DEFAULT_CLIENT_ID.to_string());
+    let client_id = client_id();
 
     let listener = TcpListener::bind(("127.0.0.1", 0))
         .map_err(|e| format!("Could not start the local Microsoft sign-in listener: {}", e))?;
@@ -145,7 +252,16 @@ fn complete_login_with_diagnostics(
         client_id, None, redirect_uri, auth_code, Some(code_verifier),
     ).map_err(|e| format!("Microsoft OAuth token exchange failed: {}", e))?;
 
-    let xbox = authenticate_with_xbl(&oauth.access_token)
+    let login = minecraft_login(&oauth.access_token)?;
+    // Only remember accounts that were verified as owning Minecraft Java.
+    save_refresh_token(&oauth.refresh_token);
+    Ok(login)
+}
+
+/// Turns a Microsoft access token into a verified Minecraft Java profile and token:
+/// Xbox Live, then XSTS, then Minecraft Services.
+fn minecraft_login(microsoft_access_token: &str) -> Result<(String, String, String), String> {
+    let xbox = authenticate_with_xbl(microsoft_access_token)
         .map_err(|e| format!("Xbox Live authentication failed: {}", e))?;
     let user_hash = xbox.display_claims.xui.first()
         .map(|claim| claim.uhs.as_str())
@@ -348,6 +464,16 @@ fn open_browser(url: &str) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dead_refresh_tokens_are_told_apart_from_temporary_failures() {
+        let revoked = serde_json::json!({ "error": "invalid_grant" });
+        assert!(refresh_token_is_dead(400, &revoked));
+        assert!(refresh_token_is_dead(401, &serde_json::Value::Null));
+        // A server hiccup must not delete a perfectly good saved login.
+        assert!(!refresh_token_is_dead(503, &serde_json::Value::Null));
+        assert!(!refresh_token_is_dead(429, &serde_json::json!({ "error": "temporarily_unavailable" })));
+    }
 
     #[test]
     fn callback_requires_matching_state_and_decodes_code() {
