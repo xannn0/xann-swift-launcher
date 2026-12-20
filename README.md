@@ -31,7 +31,7 @@ All Swift options are under Settings -> Video -> "Swift performance".
 ## Known limits (read before expecting it to work)
 - **Never run on a device from here.** The build sandbox has no Android SDK/NDK and blocks Google/Maven, so the patch is verified only by
   applying cleanly to upstream and by JVM unit tests of the Swift classes. The first CI run may need a fix.
-- The CI pulls the Android Java runtimes from upstream's own build artifacts; if those have expired, the JRE steps fail and the
+- The CI takes the Android Java runtimes (8, 17, 21) from the last PojavLauncher release APK (`gladiolus`, pinned by SHA-256), because upstream is archived and its build artifacts expired.
   `android-openjdk-build-multiarch` workflow must be re-run once.
 - The APK is signed with PojavLauncher's public debug key, so it is installable but not release-signed. Add your own keystore before distributing widely.
 - Mods are installed only for Fabric profiles; create a Fabric profile in the launcher first. Microsoft sign-in, controls, renderers and

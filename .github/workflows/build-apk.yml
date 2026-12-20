@@ -54,35 +54,19 @@ jobs:
           curl -fL -o pojav/app_pojavlauncher/libs/ltw-release.aar \
             https://github.com/PojavLauncherTeam/LTW/releases/latest/download/ltw-release.aar
 
-      - name: Get JRE 8
-        uses: dawidd6/action-download-artifact@v9
-        with:
-          workflow: build.yml
-          path: pojav/app_pojavlauncher/src/main/assets/components/jre
-          workflow_conclusion: success
-          repo: PojavLauncherTeam/android-openjdk-build-multiarch
-          branch: buildjre8
-          name: jre8-pojav
-
-      - name: Get JRE 17
-        uses: dawidd6/action-download-artifact@v9
-        with:
-          workflow: build.yml
-          path: pojav/app_pojavlauncher/src/main/assets/components/jre-new
-          workflow_conclusion: success
-          repo: PojavLauncherTeam/android-openjdk-build-multiarch
-          branch: buildjre17-21
-          name: jre17-pojav
-
-      - name: Get JRE 21
-        uses: dawidd6/action-download-artifact@v9
-        with:
-          workflow: build.yml
-          path: pojav/app_pojavlauncher/src/main/assets/components/jre-21
-          workflow_conclusion: success
-          repo: PojavLauncherTeam/android-openjdk-build-multiarch
-          branch: buildjre17-21
-          name: jre21-pojav
+      - name: Get Android Java runtimes (8, 17, 21) from the PojavLauncher 'gladiolus' release
+        # Upstream's runtime build artifacts expire and the project is archived, so the runtimes are
+        # taken from its last release APK. The download is pinned by SHA-256.
+        run: |
+          set -e
+          curl -fL --retry 3 -o pojav-release.apk https://github.com/PojavLauncherTeam/PojavLauncher/releases/download/gladiolus/PojavLauncher.apk
+          echo "cc8479e1600e3a094d2184bbb88b19809ce41a0f8f7882aefd4527c9d032fc56  pojav-release.apk" | sha256sum -c -
+          mkdir -p rt
+          unzip -q pojav-release.apk 'assets/components/jre/*' 'assets/components/jre-new/*' 'assets/components/jre-21/*' -d rt
+          mkdir -p pojav/app_pojavlauncher/src/main/assets/components
+          cp -r rt/assets/components/. pojav/app_pojavlauncher/src/main/assets/components/
+          rm -rf rt pojav-release.apk
+          ls pojav/app_pojavlauncher/src/main/assets/components/
 
       - uses: gradle/actions/setup-gradle@v4
         with:
