@@ -1,0 +1,705 @@
+diff --git a/app_pojavlauncher/build.gradle b/app_pojavlauncher/build.gradle
+index aafdd1e..e75cfb1 100644
+--- a/app_pojavlauncher/build.gradle
++++ b/app_pojavlauncher/build.gradle
+@@ -112,7 +112,7 @@ android {
+     }
+ 
+     defaultConfig {
+-        applicationId "net.kdt.pojavlaunch"
++        applicationId "dev.swift.mobile"
+         minSdkVersion 21
+         targetSdkVersion 34
+         versionCode getDateSeconds()
+@@ -123,14 +123,13 @@ android {
+ 
+     buildTypes {
+         debug {
+-            applicationIdSuffix '.debug'
+             minifyEnabled false
+             shrinkResources false
+             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+             signingConfig signingConfigs.customDebug
+-            resValue 'string', 'application_package', 'net.kdt.pojavlaunch.debug'
+-            resValue 'string', 'storageProviderAuthorities', 'net.kdt.pojavlaunch.scoped.gamefolder.debug'
+-            resValue 'string', 'shareProviderAuthority', 'net.kdt.pojavlaunch.scoped.controlfolder.debug'
++            resValue 'string', 'application_package', 'dev.swift.mobile'
++            resValue 'string', 'storageProviderAuthorities', 'dev.swift.mobile.scoped.gamefolder'
++            resValue 'string', 'shareProviderAuthority', 'dev.swift.mobile.scoped.controlfolder'
+         }
+         proguard {
+             initWith debug
+@@ -149,8 +148,9 @@ android {
+             // defaultConfig already set
+             // multiDexEnabled = true
+             // debuggable = true
+-            resValue 'string', 'storageProviderAuthorities', 'net.kdt.pojavlaunch.scoped.gamefolder'
+-            resValue 'string', 'application_package', 'net.kdt.pojavlaunch'
++            resValue 'string', 'storageProviderAuthorities', 'dev.swift.mobile.scoped.gamefolder'
++            resValue 'string', 'application_package', 'dev.swift.mobile'
++            resValue 'string', 'shareProviderAuthority', 'dev.swift.mobile.scoped.controlfolder'
+         }
+         gplay {
+             initWith release
+diff --git a/app_pojavlauncher/src/main/java/net/kdt/pojavlaunch/Tools.java b/app_pojavlauncher/src/main/java/net/kdt/pojavlaunch/Tools.java
+index 5c7f54b..0199839 100644
+--- a/app_pojavlauncher/src/main/java/net/kdt/pojavlaunch/Tools.java
++++ b/app_pojavlauncher/src/main/java/net/kdt/pojavlaunch/Tools.java
+@@ -101,7 +101,7 @@ import java.util.Map;
+ public final class Tools {
+     public  static final float BYTE_TO_MB = 1024 * 1024;
+     public static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
+-    public static String APP_NAME = "PojavLauncher";
++    public static String APP_NAME = "Swift Launcher";
+ 
+     public static final Gson GLOBAL_GSON = new GsonBuilder().setPrettyPrinting().create();
+ 
+@@ -286,6 +286,8 @@ public final class Tools {
+         }
+         LauncherProfiles.load();
+         File gamedir = Tools.getGameDirPath(minecraftProfile);
++        // Swift: first-launch video defaults and the performance mod set (fail-soft)
++        net.kdt.pojavlaunch.swift.SwiftBoost.beforeLaunch(activity, gamedir, versionId);
+         if(checkRenderDistance(gamedir)) {
+             LifecycleAwareAlertDialog.DialogCreator dialogCreator = ((alertDialog, dialogBuilder) ->
+                     dialogBuilder.setMessage(activity.getString(R.string.ltw_render_distance_warning_msg))
+diff --git a/app_pojavlauncher/src/main/java/net/kdt/pojavlaunch/prefs/LauncherPreferences.java b/app_pojavlauncher/src/main/java/net/kdt/pojavlaunch/prefs/LauncherPreferences.java
+index e7796c3..5b01156 100644
+--- a/app_pojavlauncher/src/main/java/net/kdt/pojavlaunch/prefs/LauncherPreferences.java
++++ b/app_pojavlauncher/src/main/java/net/kdt/pojavlaunch/prefs/LauncherPreferences.java
+@@ -87,7 +87,7 @@ public class LauncherPreferences {
+         PREF_DISABLE_SWAP_HAND = DEFAULT_PREF.getBoolean("disableDoubleTap", false);
+         PREF_RAM_ALLOCATION = DEFAULT_PREF.getInt("allocation", findBestRAMAllocation(ctx));
+         PREF_CUSTOM_JAVA_ARGS = DEFAULT_PREF.getString("javaArgs", "");
+-        PREF_SUSTAINED_PERFORMANCE = DEFAULT_PREF.getBoolean("sustainedPerformance", isDevicePowerful);
++        PREF_SUSTAINED_PERFORMANCE = DEFAULT_PREF.getBoolean("sustainedPerformance", false);
+         PREF_VIRTUAL_MOUSE_START = DEFAULT_PREF.getBoolean("mouse_start", false);
+         PREF_ARC_CAPES = DEFAULT_PREF.getBoolean("arc_capes",false);
+         PREF_USE_ALTERNATE_SURFACE = DEFAULT_PREF.getBoolean("alternate_surface", isDevicePowerful);
+@@ -99,7 +99,7 @@ public class LauncherPreferences {
+         PREF_GYRO_SMOOTHING = DEFAULT_PREF.getBoolean("gyroSmoothing", true);
+         PREF_GYRO_INVERT_X = DEFAULT_PREF.getBoolean("gyroInvertX", false);
+         PREF_GYRO_INVERT_Y = DEFAULT_PREF.getBoolean("gyroInvertY", false);
+-        PREF_FORCE_VSYNC = DEFAULT_PREF.getBoolean("force_vsync", isDevicePowerful);
++        PREF_FORCE_VSYNC = DEFAULT_PREF.getBoolean("force_vsync", false);
+         PREF_BUTTON_ALL_CAPS = DEFAULT_PREF.getBoolean("buttonAllCaps", true);
+         PREF_DUMP_SHADERS = DEFAULT_PREF.getBoolean("dump_shaders", false);
+         PREF_DEADZONE_SCALE = ((float) DEFAULT_PREF.getInt("gamepad_deadzone_scale", 100))/100f;
+@@ -148,9 +148,8 @@ public class LauncherPreferences {
+         if (is32BitsDevice()) return 696;
+ 
+         if (deviceRam < 3064) return 936;
+-        if (deviceRam < 4096) return 1144;
+-        if (deviceRam < 6144) return 1536;
+-        return 2048; //Default RAM allocation for 64 bits
++        // Swift: heap tier by total RAM, capped by what is actually free
++        return net.kdt.pojavlaunch.swift.SwiftBoost.recommendedHeapMb(ctx);
+     }
+ 
+     /// Find a correct resolution for the device
+diff --git a/app_pojavlauncher/src/main/java/net/kdt/pojavlaunch/swift/SwiftBoost.java b/app_pojavlauncher/src/main/java/net/kdt/pojavlaunch/swift/SwiftBoost.java
+new file mode 100644
+index 0000000..65db7d5
+--- /dev/null
++++ b/app_pojavlauncher/src/main/java/net/kdt/pojavlaunch/swift/SwiftBoost.java
+@@ -0,0 +1,94 @@
++// Swift Launcher Mobile - glue between the Swift engine and the launcher. Every entry point is
++// fail-soft: a Swift problem must never stop the game from starting.
++package net.kdt.pojavlaunch.swift;
++
++import android.app.ActivityManager;
++import android.content.Context;
++import android.os.Looper;
++import android.util.Log;
++import android.widget.Toast;
++
++import androidx.appcompat.app.AppCompatActivity;
++
++import net.kdt.pojavlaunch.Logger;
++import net.kdt.pojavlaunch.Tools;
++import net.kdt.pojavlaunch.prefs.LauncherPreferences;
++
++import java.io.File;
++import java.util.List;
++
++public final class SwiftBoost {
++    private static final String TAG = "SwiftBoost";
++    private SwiftBoost() {}
++
++    public static boolean modsEnabled() {
++        return LauncherPreferences.DEFAULT_PREF == null || LauncherPreferences.DEFAULT_PREF.getBoolean("swift_mods", true);
++    }
++    public static boolean videoEnabled() {
++        return LauncherPreferences.DEFAULT_PREF == null || LauncherPreferences.DEFAULT_PREF.getBoolean("swift_video", true);
++    }
++    public static boolean jvmEnabled() {
++        return LauncherPreferences.DEFAULT_PREF == null || LauncherPreferences.DEFAULT_PREF.getBoolean("swift_jvm", true);
++    }
++    public static boolean cullingExtras() {
++        return LauncherPreferences.DEFAULT_PREF == null || LauncherPreferences.DEFAULT_PREF.getBoolean("swift_culling_extras", true);
++    }
++
++    /** Default heap for the launcher's RAM setting (replaces the stock conservative table). */
++    public static int recommendedHeapMb(Context ctx) {
++        try {
++            ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
++            ((ActivityManager) ctx.getSystemService(Context.ACTIVITY_SERVICE)).getMemoryInfo(mi);
++            return SwiftTuning.recommendedHeapMb((int) (mi.totalMem >> 20), (int) (mi.availMem >> 20));
++        } catch (Throwable t) {
++            Log.w(TAG, "heap recommendation failed", t);
++            return 1536;
++        }
++    }
++
++    /** Called before the game starts: first-launch video settings, then the Swift mod set. */
++    public static void beforeLaunch(final AppCompatActivity activity, File gameDir, String versionId) {
++        try {
++            final int totalMb = Tools.getTotalDeviceMemory(activity);
++            final int cores = Runtime.getRuntime().availableProcessors();
++            if (videoEnabled()) {
++                SwiftTuning.GraphicsClass cls = SwiftTuning.graphicsClass(totalMb, cores);
++                if (SwiftOptions.writeFirstLaunch(gameDir, SwiftTuning.firstLaunchOptions(cls)))
++                    Logger.appendToLog("Swift: wrote " + cls + " video settings");
++            }
++        } catch (Throwable t) {
++            Log.w(TAG, "video defaults failed", t);
++        }
++        String game = SwiftMods.fabricGameVersion(versionId);
++        if (game == null || !modsEnabled()) return;
++        if (Looper.myLooper() == Looper.getMainLooper()) return; // never block the UI thread
++        try {
++            final boolean[] toasted = {false};
++            boolean ran = SwiftMods.ensure(gameDir, game, cullingExtras(), new SwiftMods.LogSink() {
++                @Override public void line(String s) {
++                    Logger.appendToLog(s);
++                    if (!toasted[0]) {
++                        toasted[0] = true;
++                        activity.runOnUiThread(new Runnable() { @Override public void run() {
++                            Toast.makeText(activity, "Swift: installing performance mods...", Toast.LENGTH_SHORT).show();
++                        }});
++                    }
++                }
++            });
++            if (ran) Logger.appendToLog("Swift: performance mods are ready");
++        } catch (Throwable t) {
++            Log.w(TAG, "mod install failed; launching without it", t);
++            Logger.appendToLog("Swift: mods skipped (" + t.getMessage() + ")");
++        }
++    }
++
++    /** Appends the Swift GC/JIT flags unless the user already picked a collector. */
++    public static void addJvmFlags(List<String> userArgs, int heapMb) {
++        try {
++            if (!jvmEnabled() || SwiftTuning.hasCollectorFlag(userArgs)) return;
++            userArgs.addAll(SwiftTuning.jvmFlags(heapMb, Runtime.getRuntime().availableProcessors()));
++        } catch (Throwable t) {
++            Log.w(TAG, "jvm flags skipped", t);
++        }
++    }
++}
+diff --git a/app_pojavlauncher/src/main/java/net/kdt/pojavlaunch/swift/SwiftMods.java b/app_pojavlauncher/src/main/java/net/kdt/pojavlaunch/swift/SwiftMods.java
+new file mode 100644
+index 0000000..567dbce
+--- /dev/null
++++ b/app_pojavlauncher/src/main/java/net/kdt/pojavlaunch/swift/SwiftMods.java
+@@ -0,0 +1,296 @@
++// Swift Launcher Mobile - Modrinth performance mod set (port of swift_core::mods).
++// SHA-512 is verified before any jar is kept; files without a published checksum are refused.
++package net.kdt.pojavlaunch.swift;
++
++import com.google.gson.Gson;
++import com.google.gson.JsonArray;
++import com.google.gson.JsonElement;
++import com.google.gson.JsonObject;
++import com.google.gson.JsonParser;
++
++import java.io.*;
++import java.net.HttpURLConnection;
++import java.net.URL;
++import java.net.URLEncoder;
++import java.security.MessageDigest;
++import java.util.*;
++
++public final class SwiftMods {
++    private SwiftMods() {}
++
++    public interface LogSink { void line(String s); }
++
++    static final String API = "https://api.modrinth.com";
++    public static final String MANIFEST = "swift_mods.json";
++    static final String CORE = "sodium";
++    static final long MAX_MOD_BYTES = 64L * 1024 * 1024;
++    static final long REFRESH_MS = 7L * 24 * 3600 * 1000;
++    static final String UA = "SwiftLauncher-Android/1.0 (dev.swift.mobile)";
++
++    /** Sodium first. Dynamic FPS is left out on mobile (no unfocused-window case, crashed 26.x builds). */
++    static final String[] SLUGS = {"sodium", "lithium", "ferrite-core", "entityculling", "immediatelyfast", "modernfix"};
++    static final String[] CULLING_EXTRAS = {"moreculling", "sodium-extra"};
++
++    /** "fabric-loader-0.16.9-1.21.1" -> "1.21.1"; null if not a Fabric profile. */
++    public static String fabricGameVersion(String versionId) {
++        if (versionId == null || !versionId.startsWith("fabric-loader-")) return null;
++        String rest = versionId.substring("fabric-loader-".length());
++        int dash = rest.indexOf('-');
++        if (dash < 0 || dash == rest.length() - 1) return null;
++        return rest.substring(dash + 1);
++    }
++
++    static String str(JsonObject o, String k) {
++        JsonElement e = o.get(k);
++        return (e == null || e.isJsonNull()) ? null : e.getAsString();
++    }
++
++    static boolean listHas(JsonObject v, String key, String wanted) {
++        JsonElement e = v.get(key);
++        if (e == null || !e.isJsonArray()) return true; // field missing: trust the server-side filter
++        for (JsonElement x : e.getAsJsonArray()) if (wanted.equals(x.getAsString())) return true;
++        return false;
++    }
++
++    /** Stable beats beta, newest wins, alpha never chosen. */
++    public static JsonObject chooseBest(JsonArray versions, String game, String loader) {
++        List<JsonObject> ok = new ArrayList<>();
++        for (JsonElement e : versions) {
++            JsonObject v = e.getAsJsonObject();
++            if (listHas(v, "game_versions", game) && listHas(v, "loaders", loader)) ok.add(v);
++        }
++        Collections.sort(ok, new Comparator<JsonObject>() {
++            @Override public int compare(JsonObject a, JsonObject b) {
++                String x = str(a, "date_published"), y = str(b, "date_published");
++                return (y == null ? "" : y).compareTo(x == null ? "" : x);
++            }
++        });
++        for (String kind : new String[]{"release", "beta"})
++            for (JsonObject v : ok) if (kind.equals(str(v, "version_type"))) return v;
++        return null;
++    }
++
++    public static String safeJarName(String name) throws IOException {
++        if (name == null || name.isEmpty() || !name.endsWith(".jar") || name.contains("/")
++                || name.contains("\\") || name.contains("..") || name.indexOf('\0') >= 0)
++            throw new IOException("Unexpected mod file name: " + name);
++        return name;
++    }
++
++    /** Removes mods another chosen mod declares incompatible. The core mod is never removed. */
++    public static void dropIncompatible(List<JsonObject> chosen, String corePid, LogSink log) {
++        Set<String> remove = new HashSet<>();
++        for (JsonObject v : chosen) {
++            JsonElement deps = v.get("dependencies");
++            if (deps == null || !deps.isJsonArray()) continue;
++            for (JsonElement d : deps.getAsJsonArray()) {
++                JsonObject dep = d.getAsJsonObject();
++                String bad = str(dep, "project_id");
++                if ("incompatible".equals(str(dep, "dependency_type")) && bad != null
++                        && !bad.equals(corePid) && !bad.equals(str(v, "project_id"))) remove.add(bad);
++            }
++        }
++        for (Iterator<JsonObject> it = chosen.iterator(); it.hasNext(); ) {
++            JsonObject v = it.next();
++            String pid = str(v, "project_id");
++            if (pid != null && remove.contains(pid)) {
++                log.line("  - removed " + str(v, "name") + " (incompatible with another mod)");
++                it.remove();
++            }
++        }
++    }
++
++    // ---------------------------------------------------------------- network
++
++    static String enc(String s) throws IOException { return URLEncoder.encode(s, "UTF-8"); }
++
++    static HttpURLConnection open(String url) throws IOException {
++        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
++        c.setRequestProperty("User-Agent", UA);
++        c.setConnectTimeout(15000);
++        c.setReadTimeout(30000);
++        return c;
++    }
++
++    /** Returns null on 404. */
++    static String httpGet(String url) throws IOException {
++        HttpURLConnection c = open(url);
++        try {
++            int code = c.getResponseCode();
++            if (code == 404) return null;
++            if (code / 100 != 2) throw new IOException("HTTP " + code + " for " + url);
++            try (InputStream in = c.getInputStream(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
++                byte[] buf = new byte[16384];
++                for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
++                return out.toString("UTF-8");
++            }
++        } finally { c.disconnect(); }
++    }
++
++    static JsonObject pickVersion(String project, String game, String loader) throws IOException {
++        String url = API + "/v2/project/" + enc(project) + "/version?loaders=" + enc("[\"" + loader + "\"]")
++                + "&game_versions=" + enc("[\"" + game + "\"]");
++        String body = httpGet(url);
++        if (body == null) return null;
++        return chooseBest(new JsonParser().parse(body).getAsJsonArray(), game, loader);
++    }
++
++    static List<JsonObject> resolve(String game, List<String> slugs, LogSink log) throws IOException {
++        List<JsonObject> chosen = new ArrayList<>();
++        Set<String> seen = new HashSet<>(), tried = new HashSet<>();
++        ArrayDeque<String> queue = new ArrayDeque<>(slugs);
++        String corePid = "";
++        while (!queue.isEmpty()) {
++            String project = queue.poll();
++            if (!tried.add(project)) continue;
++            JsonObject version = pickVersion(project, game, "fabric");
++            if (version == null) {
++                if (project.equals(CORE)) throw new IOException("Sodium has no build for Minecraft " + game + ".");
++                log.line("  - skipped " + project + " (no build for " + game + ")");
++                continue;
++            }
++            String pid = str(version, "project_id");
++            if (pid == null || pid.isEmpty() || !seen.add(pid)) continue;
++            if (project.equals(CORE)) corePid = pid;
++            JsonElement deps = version.get("dependencies");
++            if (deps != null && deps.isJsonArray()) {
++                for (JsonElement d : deps.getAsJsonArray()) {
++                    JsonObject dep = d.getAsJsonObject();
++                    if ("required".equals(str(dep, "dependency_type")) && str(dep, "project_id") != null)
++                        queue.add(str(dep, "project_id"));
++                }
++            }
++            chosen.add(version);
++        }
++        dropIncompatible(chosen, corePid, log);
++        return chosen;
++    }
++
++    static JsonObject primaryFile(JsonObject version) throws IOException {
++        JsonElement fe = version.get("files");
++        if (fe == null || !fe.isJsonArray() || fe.getAsJsonArray().size() == 0)
++            throw new IOException("Mod " + str(version, "name") + " has no downloadable file.");
++        JsonArray files = fe.getAsJsonArray();
++        for (JsonElement f : files) {
++            JsonElement p = f.getAsJsonObject().get("primary");
++            if (p != null && !p.isJsonNull() && p.getAsBoolean()) return f.getAsJsonObject();
++        }
++        return files.get(0).getAsJsonObject();
++    }
++
++    static String hex(byte[] b) {
++        StringBuilder sb = new StringBuilder(b.length * 2);
++        for (byte x : b) sb.append(String.format("%02x", x));
++        return sb.toString();
++    }
++
++    static String sha512(File f) {
++        try (InputStream in = new FileInputStream(f)) {
++            MessageDigest md = MessageDigest.getInstance("SHA-512");
++            byte[] buf = new byte[65536];
++            for (int n; (n = in.read(buf)) > 0; ) md.update(buf, 0, n);
++            return hex(md.digest());
++        } catch (Exception e) { return null; }
++    }
++
++    /** Streams to .part while hashing; keeps the jar only if SHA-512 matches. Returns file name. */
++    static String downloadVerified(JsonObject file, File dir, LogSink log) throws IOException {
++        String name = safeJarName(str(file, "filename"));
++        JsonObject hashes = file.has("hashes") ? file.getAsJsonObject("hashes") : new JsonObject();
++        String expected = str(hashes, "sha512");
++        if (expected == null) throw new IOException("No checksum published for " + name + "; refusing to install it.");
++        expected = expected.toLowerCase(Locale.ROOT);
++        File dest = new File(dir, name);
++        if (dest.isFile() && expected.equals(sha512(dest))) return name;
++        String url = str(file, "url");
++        if (url == null) throw new IOException("No download URL for " + name);
++        File tmp = new File(dir, name + ".part");
++        HttpURLConnection c = open(url);
++        try {
++            if (c.getResponseCode() / 100 != 2) throw new IOException("HTTP " + c.getResponseCode() + " for " + name);
++            MessageDigest md = MessageDigest.getInstance("SHA-512");
++            long total = 0;
++            try (InputStream in = c.getInputStream(); FileOutputStream out = new FileOutputStream(tmp)) {
++                byte[] buf = new byte[65536];
++                for (int n; (n = in.read(buf)) > 0; ) {
++                    total += n;
++                    if (total > MAX_MOD_BYTES) throw new IOException(name + " is larger than the 64 MB limit.");
++                    md.update(buf, 0, n);
++                    out.write(buf, 0, n);
++                }
++            }
++            if (!expected.equals(hex(md.digest())))
++                throw new IOException("Checksum mismatch for " + name + " - download was corrupted or tampered with.");
++            if (dest.exists() && !dest.delete()) throw new IOException("Cannot replace " + name);
++            if (!tmp.renameTo(dest)) throw new IOException("Cannot save " + name);
++            log.line("  + downloaded " + name);
++            return name;
++        } catch (java.security.NoSuchAlgorithmException e) {
++            throw new IOException(e);
++        } finally {
++            c.disconnect();
++            if (tmp.exists()) tmp.delete();
++        }
++    }
++
++    // ---------------------------------------------------------------- install
++
++    static JsonObject readManifest(File gameDir) {
++        File f = new File(gameDir, MANIFEST);
++        try (Reader r = new InputStreamReader(new FileInputStream(f), "UTF-8")) {
++            return new JsonParser().parse(r).getAsJsonObject();
++        } catch (Exception e) { return null; }
++    }
++
++    /** True when the recorded install is for this game version, recent, and all files still exist. */
++    static boolean isFresh(File gameDir, String game, long now) {
++        JsonObject m = readManifest(gameDir);
++        if (m == null || !game.equals(str(m, "game_version"))) return false;
++        JsonElement t = m.get("checked_at"), files = m.get("files");
++        if (t == null || files == null || !files.isJsonArray() || now - t.getAsLong() > REFRESH_MS) return false;
++        for (JsonElement f : files.getAsJsonArray())
++            if (!new File(new File(gameDir, "mods"), f.getAsString()).isFile()) return false;
++        return files.getAsJsonArray().size() > 0;
++    }
++
++    /**
++     * Installs the Swift mod set for a Fabric profile. Removes only jars Swift installed earlier
++     * and no longer needs. Blocking network I/O: never call on the main thread.
++     * @return true if anything was checked or installed, false if skipped as fresh.
++     */
++    public static boolean ensure(File gameDir, String game, boolean cullingExtras, LogSink log) throws IOException {
++        long now = System.currentTimeMillis();
++        if (isFresh(gameDir, game, now)) return false;
++        File modsDir = new File(gameDir, "mods");
++        if (!modsDir.isDirectory() && !modsDir.mkdirs()) throw new IOException("Cannot create " + modsDir);
++
++        List<String> old = new ArrayList<>();
++        JsonObject prev = readManifest(gameDir);
++        if (prev != null && prev.has("files") && prev.get("files").isJsonArray())
++            for (JsonElement e : prev.getAsJsonArray("files")) old.add(e.getAsString());
++
++        List<String> slugs = new ArrayList<>(Arrays.asList(SLUGS));
++        if (cullingExtras) slugs.addAll(Arrays.asList(CULLING_EXTRAS));
++        log.line("Swift: finding performance mods for Minecraft " + game + "...");
++        List<String> installed = new ArrayList<>();
++        for (JsonObject v : resolve(game, slugs, log))
++            installed.add(downloadVerified(primaryFile(v), modsDir, log));
++        for (String name : old) {
++            if (installed.contains(name)) continue;
++            try {
++                File p = new File(modsDir, safeJarName(name));
++                if (p.isFile() && p.delete()) log.line("  - removed old " + name);
++            } catch (IOException ignored) { /* a tampered manifest entry is never deleted */ }
++        }
++        JsonObject m = new JsonObject();
++        m.addProperty("game_version", game);
++        m.addProperty("checked_at", now);
++        m.add("files", new Gson().toJsonTree(installed));
++        File tmp = new File(gameDir, MANIFEST + ".tmp");
++        try (Writer w = new OutputStreamWriter(new FileOutputStream(tmp), "UTF-8")) { new Gson().toJson(m, w); }
++        File dest = new File(gameDir, MANIFEST);
++        if (dest.exists()) dest.delete();
++        if (!tmp.renameTo(dest)) throw new IOException("Cannot save " + MANIFEST);
++        return true;
++    }
++}
+diff --git a/app_pojavlauncher/src/main/java/net/kdt/pojavlaunch/swift/SwiftOptions.java b/app_pojavlauncher/src/main/java/net/kdt/pojavlaunch/swift/SwiftOptions.java
+new file mode 100644
+index 0000000..fa2c0c7
+--- /dev/null
++++ b/app_pojavlauncher/src/main/java/net/kdt/pojavlaunch/swift/SwiftOptions.java
+@@ -0,0 +1,24 @@
++// Swift Launcher Mobile - options.txt handling. Never overwrites a player's own file.
++package net.kdt.pojavlaunch.swift;
++
++import java.io.File;
++import java.io.FileOutputStream;
++import java.io.IOException;
++import java.nio.charset.Charset;
++
++public final class SwiftOptions {
++    private SwiftOptions() {}
++
++    /** Writes options.txt only if it does not exist yet. Returns true if a file was written. */
++    public static boolean writeFirstLaunch(File gameDir, String[][] options) throws IOException {
++        if (!gameDir.isDirectory() && !gameDir.mkdirs()) throw new IOException("Cannot create " + gameDir);
++        File f = new File(gameDir, "options.txt");
++        if (!f.createNewFile()) return false; // atomic: false when it already exists
++        StringBuilder sb = new StringBuilder();
++        for (String[] kv : options) sb.append(kv[0]).append(':').append(kv[1]).append('\n');
++        try (FileOutputStream out = new FileOutputStream(f)) {
++            out.write(sb.toString().getBytes(Charset.forName("UTF-8")));
++        }
++        return true;
++    }
++}
+diff --git a/app_pojavlauncher/src/main/java/net/kdt/pojavlaunch/swift/SwiftTuning.java b/app_pojavlauncher/src/main/java/net/kdt/pojavlaunch/swift/SwiftTuning.java
+new file mode 100644
+index 0000000..f87196d
+--- /dev/null
++++ b/app_pojavlauncher/src/main/java/net/kdt/pojavlaunch/swift/SwiftTuning.java
+@@ -0,0 +1,89 @@
++// Swift Launcher Mobile - performance engine (port of swift_core::performance, mobile edition).
++// Pure Java, no Android dependencies, so it can be unit-tested on a JVM.
++package net.kdt.pojavlaunch.swift;
++
++import java.util.ArrayList;
++import java.util.List;
++
++public final class SwiftTuning {
++    private SwiftTuning() {}
++
++    public enum Tier { LOW, MID, HIGH }
++    public enum GraphicsClass { LIGHT, STANDARD, HEAVY }
++
++    /** Heap tiers by total RAM. A phone needs far more headroom than a PC (OS, GL layer, native). */
++    public static int baselineHeapMb(int totalMb) {
++        if (totalMb <= 3071) return 1024;
++        if (totalMb <= 4607) return 1536;
++        if (totalMb <= 6655) return 2048;
++        if (totalMb <= 9727) return 3072;
++        if (totalMb <= 13311) return 4096;
++        return 5120;
++    }
++
++    /** Tier heap, never above what is free minus a 1.2 GB reserve, never below a playable 768 MB. */
++    public static int recommendedHeapMb(int totalMb, int availMb) {
++        int base = baselineHeapMb(totalMb);
++        if (availMb <= 0) return base;
++        int budget = Math.max(availMb - 1200, 768);
++        return Math.min(base, budget);
++    }
++
++    public static Tier tier(int totalMb, int cores) {
++        if (totalMb < 5500 || cores <= 4) return Tier.LOW;
++        if (totalMb >= 10000 && cores >= 8) return Tier.HIGH;
++        return Tier.MID;
++    }
++
++    public static GraphicsClass graphicsClass(int totalMb, int cores) {
++        switch (tier(totalMb, cores)) {
++            case LOW: return GraphicsClass.LIGHT;
++            case HIGH: return GraphicsClass.HEAVY;
++            default: return GraphicsClass.STANDARD;
++        }
++    }
++
++    /** True if the user already chose a collector, in which case Swift adds no GC flags. */
++    public static boolean hasCollectorFlag(List<String> args) {
++        for (String a : args) {
++            if (a.startsWith("-XX:+Use") && a.endsWith("GC")) return true;
++            if (a.equals("-XX:+UseZGC") || a.equals("-XX:+UseShenandoahGC")) return true;
++        }
++        return false;
++    }
++
++    /**
++     * Mobile profile: ParallelGC has the lowest barrier overhead and footprint on small heaps and
++     * avoids G1's concurrent-phase CPU contention with the render thread.
++     * Xms/Xmx are set by the launcher itself, so only the collector and JIT sizing are added here.
++     */
++    public static List<String> jvmFlags(int heapMb, int cores) {
++        List<String> f = new ArrayList<>();
++        f.add("-XX:+IgnoreUnrecognizedVMOptions"); // must come first: unknown flags on any JRE are skipped
++        f.add("-Xmn" + Math.max(heapMb / 3, 256) + "M");
++        f.add("-XX:+UseParallelGC");
++        f.add("-XX:ParallelGCThreads=" + Math.min(Math.max(cores, 2), 4));
++        f.add("-XX:+DisableExplicitGC");
++        f.add("-XX:-UsePerfData");
++        f.add("-XX:ReservedCodeCacheSize=128M");
++        f.add("-XX:CICompilerCount=2");
++        return f;
++    }
++
++    /** Video settings for a brand-new profile. Render distance is capped at 7: the renderer
++     *  compatibility check upstream warns above that on Adreno. */
++    public static String[][] firstLaunchOptions(GraphicsClass c) {
++        String render, sim;
++        switch (c) {
++            case LIGHT: render = "4"; sim = "5"; break;
++            case HEAVY: render = "7"; sim = "6"; break;
++            default: render = "6"; sim = "5"; break;
++        }
++        return new String[][] {
++            {"renderDistance", render}, {"simulationDistance", sim}, {"graphicsMode", "0"},
++            {"particles", "2"}, {"entityShadows", "false"}, {"renderClouds", "\"false\""},
++            {"biomeBlendRadius", "0"}, {"ao", "false"},
++            {"maxFps", "260"}, {"enableVsync", "false"},
++        };
++    }
++}
+diff --git a/app_pojavlauncher/src/main/java/net/kdt/pojavlaunch/utils/JREUtils.java b/app_pojavlauncher/src/main/java/net/kdt/pojavlaunch/utils/JREUtils.java
+index 4d44644..44d46d7 100644
+--- a/app_pojavlauncher/src/main/java/net/kdt/pojavlaunch/utils/JREUtils.java
++++ b/app_pojavlauncher/src/main/java/net/kdt/pojavlaunch/utils/JREUtils.java
+@@ -305,6 +305,8 @@ public class JREUtils {
+         //Add automatically generated args
+         userArgs.add("-Xms" + LauncherPreferences.PREF_RAM_ALLOCATION + "M");
+         userArgs.add("-Xmx" + LauncherPreferences.PREF_RAM_ALLOCATION + "M");
++        // Swift: ParallelGC + JIT sizing tuned for phones (skipped if the user picked a collector)
++        net.kdt.pojavlaunch.swift.SwiftBoost.addJvmFlags(userArgs, LauncherPreferences.PREF_RAM_ALLOCATION);
+         if(LOCAL_RENDERER != null) userArgs.add("-Dorg.lwjgl.opengl.libname=" + graphicsLib);
+ 
+         // Force LWJGL to use the Freetype library intended for it, instead of using the one
+diff --git a/app_pojavlauncher/src/main/res/values/strings.xml b/app_pojavlauncher/src/main/res/values/strings.xml
+index 95c5d44..72f9d82 100644
+--- a/app_pojavlauncher/src/main/res/values/strings.xml
++++ b/app_pojavlauncher/src/main/res/values/strings.xml
+@@ -1,7 +1,7 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <resources xmlns:tools="http://schemas.android.com/tools" tools:ignore="MissingTranslation">
+     <!-- App name part -->
+-    <string name="app_name">PojavLauncher (Minecraft: Java Edition for Android)</string>
++    <string name="app_name">Swift Launcher</string>
+     <string name="app_short_name">PojavLauncher</string>
+ 
+     <!-- Action bar part -->
+@@ -431,4 +431,15 @@
+     <string name="bta_installer_nightly_versions">Nightly BTA versions</string>
+     <string name="newdl_extracting_native_libraries">Extracting native libraries (%d/%d)</string>
+     <string name="toast_not_available_demo">This is not available in demo mode</string>
++
++    <!-- Swift Launcher -->
++    <string name="swift_category_title">Swift performance</string>
++    <string name="swift_jvm_title">Swift JVM tuning</string>
++    <string name="swift_jvm_summary">ParallelGC and JIT sizing tuned for phones. Skipped if you set your own garbage collector in the Java arguments.</string>
++    <string name="swift_video_title">Swift video defaults</string>
++    <string name="swift_video_summary">Give a new profile video settings matched to this phone. An existing options.txt is never changed.</string>
++    <string name="swift_mods_title">Swift performance mods</string>
++    <string name="swift_mods_summary">On Fabric profiles, install Sodium, Lithium, FerriteCore and other verified Modrinth performance mods before launch.</string>
++    <string name="swift_culling_title">More Culling and Sodium Extra</string>
++    <string name="swift_culling_summary">Include these two optional mods in the Swift set.</string>
+ </resources>
+diff --git a/app_pojavlauncher/src/main/res/xml/pref_video.xml b/app_pojavlauncher/src/main/res/xml/pref_video.xml
+index 76032bd..5e7ffe4 100644
+--- a/app_pojavlauncher/src/main/res/xml/pref_video.xml
++++ b/app_pojavlauncher/src/main/res/xml/pref_video.xml
+@@ -57,4 +57,31 @@
+             android:title="@string/preference_vsync_in_zink_title"
+             />
+     </PreferenceCategory>
++
++    <PreferenceCategory android:title="@string/swift_category_title" >
++        <androidx.preference.SwitchPreferenceCompat
++            android:defaultValue="true"
++            android:key="swift_jvm"
++            android:summary="@string/swift_jvm_summary"
++            android:title="@string/swift_jvm_title"
++            />
++        <androidx.preference.SwitchPreferenceCompat
++            android:defaultValue="true"
++            android:key="swift_video"
++            android:summary="@string/swift_video_summary"
++            android:title="@string/swift_video_title"
++            />
++        <androidx.preference.SwitchPreferenceCompat
++            android:defaultValue="true"
++            android:key="swift_mods"
++            android:summary="@string/swift_mods_summary"
++            android:title="@string/swift_mods_title"
++            />
++        <androidx.preference.SwitchPreferenceCompat
++            android:defaultValue="true"
++            android:key="swift_culling_extras"
++            android:summary="@string/swift_culling_summary"
++            android:title="@string/swift_culling_title"
++            />
++    </PreferenceCategory>
+ </PreferenceScreen>
+\ No newline at end of file

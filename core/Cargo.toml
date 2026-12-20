@@ -1,0 +1,25 @@
+[package]
+name = "swift-mobile-core"
+version = "0.1.0"
+edition = "2021"
+description = "Swift Launcher core for mobile: performance engine, Fabric + Modrinth installer"
+license = "MIT"
+
+[lib]
+name = "swift_core"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "sync", "io-util", "time"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "http2", "gzip", "stream", "json"] }
+sha2 = "0.10"
+md-5 = "0.10"
+futures-util = "0.3"
+sha1 = "0.10"
+hex = "0.4"
+thiserror = "1"
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"

@@ -1,0 +1,130 @@
+name: Build Swift Launcher APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ['swift-mobile']
+    tags: ['mobile-v*']
+
+permissions:
+  contents: write   # create the release and upload the APK
+
+jobs:
+  test:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Rust core tests
+        run: cargo test --workspace
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - name: Swift Java classes tests
+        run: |
+          set -e
+          git clone --quiet https://github.com/PojavLauncherTeam/PojavLauncher.git pojav-src
+          git -C pojav-src checkout --quiet "$(cat android/UPSTREAM_COMMIT)"
+          git -C pojav-src apply ../android/patches/0001-swift-launcher.patch
+          P=pojav-src/app_pojavlauncher
+          S=$P/src/main/java/net/kdt/pojavlaunch/swift
+          mkdir -p out
+          javac -cp $P/libs/gson-2.8.6.jar -d out $S/SwiftTuning.java $S/SwiftOptions.java $S/SwiftMods.java android/tests/SwiftTest.java
+          java -cp out:$P/libs/gson-2.8.6.jar SwiftTest
+
+  apk:
+    needs: test
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch upstream PojavLauncher (pinned) and apply Swift patch
+        run: |
+          set -e
+          git clone https://github.com/PojavLauncherTeam/PojavLauncher.git pojav
+          git -C pojav checkout "$(cat android/UPSTREAM_COMMIT)"
+          git -C pojav submodule update --init --recursive
+          git -C pojav apply ../android/patches/0001-swift-launcher.patch
+
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '21' }
+
+      - name: Get LTW (OpenGL translation layer)
+        run: |
+          mkdir -p pojav/app_pojavlauncher/libs
+          curl -fL -o pojav/app_pojavlauncher/libs/ltw-release.aar \
+            https://github.com/PojavLauncherTeam/LTW/releases/latest/download/ltw-release.aar
+
+      - name: Get JRE 8
+        uses: dawidd6/action-download-artifact@v9
+        with:
+          workflow: build.yml
+          path: pojav/app_pojavlauncher/src/main/assets/components/jre
+          workflow_conclusion: success
+          repo: PojavLauncherTeam/android-openjdk-build-multiarch
+          branch: buildjre8
+          name: jre8-pojav
+
+      - name: Get JRE 17
+        uses: dawidd6/action-download-artifact@v9
+        with:
+          workflow: build.yml
+          path: pojav/app_pojavlauncher/src/main/assets/components/jre-new
+          workflow_conclusion: success
+          repo: PojavLauncherTeam/android-openjdk-build-multiarch
+          branch: buildjre17-21
+          name: jre17-pojav
+
+      - name: Get JRE 21
+        uses: dawidd6/action-download-artifact@v9
+        with:
+          workflow: build.yml
+          path: pojav/app_pojavlauncher/src/main/assets/components/jre-21
+          workflow_conclusion: success
+          repo: PojavLauncherTeam/android-openjdk-build-multiarch
+          branch: buildjre17-21
+          name: jre21-pojav
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11"
+
+      - name: Build helper JARs (security manager, GLFW stub, ...)
+        working-directory: pojav
+        run: |
+          ./scripts/languagelist_updater.sh
+          gradle :jre_lwjgl3glfw:build --no-daemon
+
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+
+      - name: Build APK
+        working-directory: pojav
+        run: gradle :app_pojavlauncher:assembleDebug --no-daemon
+
+      - name: Collect APK and checksum
+        run: |
+          set -e
+          TAG="${{ github.ref_type == 'tag' && github.ref_name || format('mobile-build-{0}', github.run_number) }}"
+          mkdir -p out
+          cp pojav/app_pojavlauncher/build/outputs/apk/debug/app_pojavlauncher-debug.apk "out/swift-launcher-${TAG}.apk"
+          (cd out && sha256sum "swift-launcher-${TAG}.apk" > "swift-launcher-${TAG}.apk.sha256")
+          echo "TAG=${TAG}" >> "$GITHUB_ENV"
+          ls -la out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: swift-launcher-apk
+          path: out/*
+
+      - name: Publish pre-release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.TAG }}
+          name: Swift Launcher Mobile (Android) ${{ env.TAG }}
+          target_commitish: ${{ github.sha }}
+          prerelease: true   # keeps the Windows launcher's 'Latest' release untouched
+          make_latest: false
+          files: out/*
+          body: |
+            Swift Launcher for Android, built from this repo at `${{ github.sha }}` (pinned PojavLauncher upstream + Swift patches).
+            Install the `.apk` and verify it with the `.sha256` file. Source patches: `android/patches/`.
